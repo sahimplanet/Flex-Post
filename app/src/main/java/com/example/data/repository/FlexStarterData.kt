@@ -12,7 +12,62 @@ import com.example.data.model.UserProfile
 import com.example.data.model.VisibilityScope
 
 object FlexStarterData {
-    val topics = listOf("All", "Design", "Tech", "Culture", "Architecture", "Creators")
+    val topics = listOf("All", "Art", "Design", "Tech", "Culture", "Architecture", "Creators")
+
+    val starterConversations = listOf(
+        com.example.data.model.Conversation(
+            id = "c_maya",
+            peerId = "u_maya",
+            peerName = "Maya Lin",
+            peerHandle = "mayalin",
+            peerInitials = "ML",
+            peerColorIndex = 0,
+            peerVerified = true,
+            unreadCount = 1,
+            messages = listOf(
+                com.example.data.model.DirectMessage(
+                    id = "m_1",
+                    senderId = "u_maya",
+                    text = "Hey! Love how clean your Flex feed looks today.",
+                    timestampLabel = "14m",
+                    isFromMe = false
+                ),
+                com.example.data.model.DirectMessage(
+                    id = "m_2",
+                    senderId = "me",
+                    text = "Thanks Maya! Testing the new cyan accent and Art feed tab.",
+                    timestampLabel = "12m",
+                    isFromMe = true
+                ),
+                com.example.data.model.DirectMessage(
+                    id = "m_3",
+                    senderId = "u_maya",
+                    text = "Can't wait to share some studio sketches there!",
+                    timestampLabel = "9m",
+                    isFromMe = false
+                )
+            )
+        ),
+        com.example.data.model.Conversation(
+            id = "c_devon",
+            peerId = "u_devon",
+            peerName = "Devon Brooks",
+            peerHandle = "devonbuilds",
+            peerInitials = "DB",
+            peerColorIndex = 1,
+            peerVerified = true,
+            unreadCount = 0,
+            messages = listOf(
+                com.example.data.model.DirectMessage(
+                    id = "m_4",
+                    senderId = "u_devon",
+                    text = "Phone verification makes signing in super fast.",
+                    timestampLabel = "2h",
+                    isFromMe = false
+                )
+            )
+        )
+    )
 
     val profiles = listOf(
         UserProfile(

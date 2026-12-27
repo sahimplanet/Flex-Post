@@ -21,8 +21,6 @@ import androidx.compose.material.icons.automirrored.rounded.Logout
 import androidx.compose.material.icons.outlined.Block
 import androidx.compose.material.icons.outlined.Campaign
 import androidx.compose.material.icons.outlined.ChatBubbleOutline
-import androidx.compose.material.icons.outlined.CloudDone
-import androidx.compose.material.icons.outlined.CloudOff
 import androidx.compose.material.icons.outlined.DarkMode
 import androidx.compose.material.icons.outlined.FavoriteBorder
 import androidx.compose.material.icons.outlined.Flag
@@ -81,6 +79,9 @@ fun SettingsScreen(
     onOpenBlockList: () -> Unit,
     onOpenReports: () -> Unit,
     onOpenAuth: (AuthSheetTab) -> Unit,
+    onOpenPhoneLink: () -> Unit,
+    onOpenEditProfile: () -> Unit,
+    onRemoveVerification: () -> Unit,
     onSignOut: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -198,6 +199,15 @@ fun SettingsScreen(
                         onCheckedChange = onSetAutoPlayMedia,
                         testTag = "toggle_autoplay_media"
                     )
+                    HairlineDivider(modifier = Modifier.padding(horizontal = 14.dp))
+                    SettingsToggleRow(
+                        icon = Icons.Outlined.Campaign,
+                        title = stringResource(R.string.settings_mailchimp_title),
+                        subtitle = stringResource(R.string.settings_mailchimp_subtitle),
+                        checked = state.preferences.mailchimpOptedIn,
+                        onCheckedChange = onSetMailchimpOptIn,
+                        testTag = "toggle_mailchimp"
+                    )
                 }
             }
             Spacer(modifier = Modifier.height(18.dp))
@@ -288,42 +298,7 @@ fun SettingsScreen(
             Spacer(modifier = Modifier.height(18.dp))
         }
 
-        // VERIFICATION (Twilio) & UPDATES (Mailchimp)
-        item(key = "section_integrations") {
-            SettingsSectionLabel(stringResource(R.string.settings_integrations_section))
-            Surface(
-                shape = MaterialTheme.shapes.large,
-                color = MaterialTheme.colorScheme.surface,
-                border = BorderStroke(1.dp, FlexThemeTokens.colors.hairline),
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Column {
-                    SettingsNavRow(
-                        icon = Icons.Outlined.Sms,
-                        title = stringResource(R.string.settings_twilio_title),
-                        valueLabel = when {
-                            state.currentUser?.phoneVerified == true -> "Verified (${state.currentUser.phoneE164})"
-                            state.isTwilioConfigured -> "Tap to verify"
-                            else -> "Endpoint pending setup"
-                        },
-                        onClick = { onOpenAuth(AuthSheetTab.PHONE) },
-                        testTag = "setting_twilio_verify"
-                    )
-                    HairlineDivider(modifier = Modifier.padding(horizontal = 14.dp))
-                    SettingsToggleRow(
-                        icon = Icons.Outlined.Campaign,
-                        title = stringResource(R.string.settings_mailchimp_title),
-                        subtitle = stringResource(R.string.settings_mailchimp_subtitle),
-                        checked = state.preferences.mailchimpOptedIn,
-                        onCheckedChange = onSetMailchimpOptIn,
-                        testTag = "toggle_mailchimp"
-                    )
-                }
-            }
-            Spacer(modifier = Modifier.height(18.dp))
-        }
-
-        // ACCOUNT & BACKEND STATUS
+        // ACCOUNT (Username, Bio, Email, Link Phone Number, Verification Status)
         item(key = "section_account") {
             SettingsSectionLabel(stringResource(R.string.settings_account_section))
             Surface(
@@ -333,31 +308,68 @@ fun SettingsScreen(
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
-                        Icon(
-                            imageVector = if (state.isSupabaseConfigured) Icons.Outlined.CloudDone else Icons.Outlined.CloudOff,
-                            contentDescription = null,
-                            tint = if (state.isSupabaseConfigured) FlexThemeTokens.colors.repostEmerald
-                            else FlexThemeTokens.colors.warningAmber
+                    if (state.currentUser != null) {
+                        val user = state.currentUser
+                        SettingsNavRow(
+                            icon = Icons.Outlined.PersonOutline,
+                            title = "Profile, name & bio",
+                            valueLabel = "@${user.handle} · ${user.bio.ifBlank { "Tap to edit" }}",
+                            onClick = onOpenEditProfile,
+                            testTag = "setting_edit_username_bio"
                         )
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = if (state.isSupabaseConfigured) "Supabase Connected" else "Supabase Setup Pending",
-                                style = MaterialTheme.typography.titleSmall
-                            )
-                            Text(
-                                text = if (state.isSupabaseConfigured) "Live sync enabled for posts, likes, blocks, and reports."
-                                else "Add SUPABASE_URL and SUPABASE_ANON_KEY in AI Studio Secrets.",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = FlexThemeTokens.colors.mutedText
-                            )
+                        SettingsNavRow(
+                            icon = Icons.Outlined.Campaign,
+                            title = "Email address",
+                            valueLabel = user.email ?: "No email linked",
+                            onClick = onOpenEditProfile,
+                            testTag = "setting_edit_email_phone"
+                        )
+                        SettingsNavRow(
+                            icon = Icons.Outlined.Sms,
+                            title = stringResource(R.string.settings_twilio_title),
+                            valueLabel = when {
+                                user.phoneVerified && !user.phoneE164.isNullOrBlank() -> "${user.phoneE164} · Verified"
+                                !user.phoneE164.isNullOrBlank() -> "${user.phoneE164} · Unverified (tap to verify)"
+                                else -> "Not linked · Tap to add"
+                            },
+                            onClick = onOpenPhoneLink,
+                            testTag = "setting_twilio_verify"
+                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text("Verification status", style = MaterialTheme.typography.titleSmall)
+                                Text(
+                                    text = when {
+                                        user.phoneVerified -> "Phone & account verified"
+                                        user.isVerified -> "Verified badge active"
+                                        else -> "Not verified"
+                                    },
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = FlexThemeTokens.colors.mutedText
+                                )
+                            }
+                            if (user.isVerified || user.phoneVerified) {
+                                TextButton(
+                                    onClick = onRemoveVerification,
+                                    modifier = Modifier.testTag("settings_remove_verification_button")
+                                ) {
+                                    Text("Remove", color = FlexThemeTokens.colors.dangerCrimson)
+                                }
+                            } else {
+                                TextButton(onClick = onOpenPhoneLink) {
+                                    Text("Verify")
+                                }
+                            }
                         }
                     }
 
-                    HairlineDivider()
+                    if (state.currentUser != null) {
+                        HairlineDivider()
+                    }
 
                     Row(
                         modifier = Modifier.fillMaxWidth(),

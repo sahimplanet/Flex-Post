@@ -23,7 +23,8 @@ enum class ReplyScope(val label: String) {
 enum class AuthProvider(val label: String) {
     GOOGLE("Google"),
     EMAIL("Email"),
-    PHONE_TWILIO("Phone (Twilio)")
+    PHONE_TWILIO("Phone"),
+    META("Meta")
 }
 
 enum class ReportReason(val label: String, val description: String) {
@@ -75,6 +76,8 @@ data class UserProfile(
     val displayName: String,
     val bio: String = "",
     @DrawableRes val avatarRes: Int? = null,
+    val avatarUriString: String? = null,
+    val bannerUriString: String? = null,
     val avatarInitials: String = "FX",
     val avatarColorIndex: Int = 0,
     val isVerified: Boolean = false,
@@ -112,6 +115,7 @@ data class FlexPost(
     val authorName: String,
     val authorHandle: String,
     @DrawableRes val authorAvatarRes: Int? = null,
+    val authorAvatarUriString: String? = null,
     val authorInitials: String = "FX",
     val authorColorIndex: Int = 0,
     val authorVerified: Boolean = false,
@@ -170,6 +174,34 @@ data class TrendingTopic(
     val postCountLabel: String
 )
 
+data class CustomFeedTab(
+    val id: String,
+    val label: String,
+    val topicFilter: String? = null,
+    val isBuiltIn: Boolean = false,
+    val isSparkle: Boolean = false
+)
+
+data class DirectMessage(
+    val id: String,
+    val senderId: String,
+    val text: String,
+    val timestampLabel: String,
+    val isFromMe: Boolean
+)
+
+data class Conversation(
+    val id: String,
+    val peerId: String,
+    val peerName: String,
+    val peerHandle: String,
+    val peerInitials: String,
+    val peerColorIndex: Int,
+    val peerVerified: Boolean = false,
+    val messages: List<DirectMessage> = emptyList(),
+    val unreadCount: Int = 0
+)
+
 data class AuthPromptState(
     val isVisible: Boolean = false,
     val reasonMessage: String = "Sign in to join the conversation on Flex.",
@@ -187,6 +219,37 @@ enum class AuthSheetTab(val label: String) {
     PHONE("Phone")
 }
 
+enum class EditProfileField(val routeKey: String, val title: String) {
+    NAME("name", "Name"),
+    USERNAME("username", "Username"),
+    BIO("bio", "Bio"),
+    EMAIL("email", "Email"),
+    WEBSITE("website", "Website");
+
+    companion object {
+        fun fromKey(key: String?): EditProfileField =
+            entries.firstOrNull { it.routeKey == key } ?: NAME
+    }
+}
+
+const val MAX_BIO_WORDS = 80
+
+fun countWords(text: String): Int {
+    val trimmed = text.trim()
+    if (trimmed.isEmpty()) return 0
+    return trimmed.split(Regex("\\s+")).count { it.isNotBlank() }
+}
+
+data class PhoneLinkState(
+    val isDialogOpen: Boolean = false,
+    val pendingPhoneE164: String? = null,
+    val otpSent: Boolean = false,
+    val unbondMode: Boolean = false,
+    val isLoading: Boolean = false,
+    val errorMessage: String? = null,
+    val statusMessage: String? = null
+)
+
 data class FlexUiState(
     val currentUser: UserProfile? = null,
     val profiles: List<UserProfile> = emptyList(),
@@ -195,18 +258,28 @@ data class FlexUiState(
     val repostedPostIds: Set<String> = emptySet(),
     val bookmarkedPostIds: Set<String> = emptySet(),
     val followingUserIds: Set<String> = emptySet(),
+    val followerUserIds: Set<String> = emptySet(),
     val blockedUsers: List<BlockedUserEntry> = emptyList(),
     val reports: List<ReportEntry> = emptyList(),
     val activityItems: List<ActivityItem> = emptyList(),
+    val conversations: List<Conversation> = emptyList(),
     val trendingTopics: List<TrendingTopic> = emptyList(),
+    val customFeedTabs: List<CustomFeedTab> = listOf(
+        CustomFeedTab("tab_for_you", "For You", isBuiltIn = true),
+        CustomFeedTab("tab_following", "Following", isBuiltIn = true),
+        CustomFeedTab("tab_art", "Art", topicFilter = "Art", isSparkle = true)
+    ),
+    val selectedCustomTabId: String = "tab_for_you",
     val selectedFeedTab: FeedTab = FeedTab.FOR_YOU,
     val selectedTopicFilter: String = "All",
     val searchQuery: String = "",
+    val isRefreshing: Boolean = false,
     val preferences: AppPreferences = AppPreferences(),
     val isSupabaseConfigured: Boolean = false,
     val isTwilioConfigured: Boolean = false,
     val isMailchimpConfigured: Boolean = false,
     val authPrompt: AuthPromptState = AuthPromptState(),
+    val phoneLink: PhoneLinkState = PhoneLinkState(),
     val reportTargetPost: FlexPost? = null,
     val quoteTargetPost: FlexPost? = null,
     val viewingProfileId: String? = null,
@@ -217,6 +290,9 @@ data class FlexUiState(
 
     val blockedUserIds: Set<String>
         get() = blockedUsers.map { it.userId }.toSet()
+
+    val mutualFriendIds: Set<String>
+        get() = followingUserIds.intersect(followerUserIds) - blockedUserIds
 
     fun likesCountFor(post: FlexPost): Int {
         // Strict rule: each user (including the author) can add at most +1 like.

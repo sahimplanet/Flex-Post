@@ -28,6 +28,8 @@ class FlexPreferencesStore(private val context: Context) {
         val likesVisibility = stringPreferencesKey("likes_visibility")
         val replyVisibility = stringPreferencesKey("reply_visibility")
         val isPrivateProfile = booleanPreferencesKey("is_private_profile")
+        val profileAvatarUri = stringPreferencesKey("profile_avatar_uri")
+        val profileBannerUri = stringPreferencesKey("profile_banner_uri")
     }
 
     val preferencesFlow: Flow<AppPreferences> = context.flexDataStore.data.map { prefs ->
@@ -48,6 +50,26 @@ class FlexPreferencesStore(private val context: Context) {
             replyVisibility = enumOrDefault(prefs[Keys.replyVisibility], ReplyScope.EVERYONE),
             isPrivateProfile = prefs[Keys.isPrivateProfile] ?: false
         )
+    }
+
+    val profileMediaFlow: Flow<Pair<String?, String?>> = context.flexDataStore.data.map { prefs ->
+        val avatar = prefs[Keys.profileAvatarUri]?.takeIf { it.isNotBlank() }
+        val banner = prefs[Keys.profileBannerUri]?.takeIf { it.isNotBlank() }
+        avatar to banner
+    }
+
+    suspend fun setProfileAvatarUri(uri: String?) {
+        context.flexDataStore.edit { prefs ->
+            if (uri.isNullOrBlank()) prefs.remove(Keys.profileAvatarUri)
+            else prefs[Keys.profileAvatarUri] = uri
+        }
+    }
+
+    suspend fun setProfileBannerUri(uri: String?) {
+        context.flexDataStore.edit { prefs ->
+            if (uri.isNullOrBlank()) prefs.remove(Keys.profileBannerUri)
+            else prefs[Keys.profileBannerUri] = uri
+        }
     }
 
     suspend fun setAppearanceMode(mode: AppearanceMode) {

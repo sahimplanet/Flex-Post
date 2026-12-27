@@ -24,12 +24,12 @@
     <string name="action_follow">Follow</string>
     <string name="action_following">Following</string>
     <string name="auth_banner_title">Join the conversation on Flex</string>
-    <string name="auth_banner_subtitle">Sign in with Google, email, or phone number to post, like, repost, and reply.</string>
+    <string name="auth_banner_subtitle">Sign in with Google or email to post, like, repost, and reply.</string>
     <string name="settings_privacy_section">Privacy &amp; Visibility</string>
     <string name="settings_safety_section">Safety &amp; Moderation</string>
     <string name="settings_preferences_section">Preferences</string>
     <string name="settings_integrations_section">Verification &amp; Updates</string>
-    <string name="settings_account_section">Account &amp; Backend</string>
+    <string name="settings_account_section">Account</string>
     <string name="settings_following_visibility">Who can see your following list</string>
     <string name="settings_followers_visibility">Who can see your followers list</string>
     <string name="settings_likes_visibility">Who can see likes count on your posts</string>
@@ -37,9 +37,9 @@
     <string name="settings_appearance">Appearance</string>
     <string name="settings_block_list">Blocked accounts</string>
     <string name="settings_reports">My reports</string>
-    <string name="settings_mailchimp_title">Flex Updates &amp; Campaigns</string>
-    <string name="settings_mailchimp_subtitle">Opt in to email newsletters and announcements powered by Mailchimp</string>
-    <string name="settings_twilio_title">Phone verification (Twilio)</string>
+    <string name="settings_mailchimp_title">Flex Updates &amp; Announcements</string>
+    <string name="settings_mailchimp_subtitle">Receive occasional email updates and announcements from Flex</string>
+    <string name="settings_twilio_title">Phone number</string>
     <string name="cd_app_logo">Flex logo</string>
     <string name="cd_back">Navigate back</string>
     <string name="cd_more_options">More options</string>
@@ -52,6 +52,8 @@
     <string name="cd_search">Search threads and people</string>
     <string name="cd_clear">Clear text</string>
     <string name="cd_settings">Open settings</string>
-    <string name="app_version_label">v. 00.00</string>
-    <string name="supabase_pending_notice">Preview mode — add your Supabase URL and Anon Key in AI Studio Secrets to sync live.</string>
+    <string name="cd_edit_avatar">Change profile picture</string>
+    <string name="cd_edit_banner">Change profile background</string>
+    <string name="cd_profile_banner">Profile background image</string>
+    <string name="app_version_label">v. 04.80</string>
 </resources>

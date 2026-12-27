@@ -2,10 +2,15 @@ package com.example.ui
 
 import android.app.Application
 import android.content.Intent
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.ImageDecoder
 import android.net.Uri
+import android.os.Build
 import android.util.Patterns
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.example.data.cache.FlexCacheStore
 import com.example.data.model.ActivityItem
 import com.example.data.model.ActivityType
 import com.example.data.model.AppearanceMode
@@ -13,9 +18,14 @@ import com.example.data.model.AuthPromptState
 import com.example.data.model.AuthProvider
 import com.example.data.model.AuthSheetTab
 import com.example.data.model.BlockedUserEntry
+import com.example.data.model.CustomFeedTab
+import com.example.data.model.DirectMessage
+import com.example.data.model.EditProfileField
 import com.example.data.model.FeedTab
 import com.example.data.model.FlexPost
 import com.example.data.model.FlexUiState
+import com.example.data.model.MAX_BIO_WORDS
+import com.example.data.model.PhoneLinkState
 import com.example.data.model.PollData
 import com.example.data.model.PrivacySettings
 import com.example.data.model.QuotedPost
@@ -25,15 +35,21 @@ import com.example.data.model.ReportReason
 import com.example.data.model.ReportStatus
 import com.example.data.model.UserProfile
 import com.example.data.model.VisibilityScope
+import com.example.data.model.countWords
 import com.example.data.preferences.FlexPreferencesStore
 import com.example.data.remote.FlexRemoteClient
 import com.example.data.remote.ServiceConfig
 import com.example.data.repository.FlexStarterData
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.io.ByteArrayOutputStream
+import java.io.File
+import java.io.FileOutputStream
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -41,21 +57,30 @@ import java.util.UUID
 
 class FlexViewModel(application: Application) : AndroidViewModel(application) {
     private val prefsStore = FlexPreferencesStore(application)
-    private val remote = FlexRemoteClient()
+    private val cacheStore = FlexCacheStore(application)
+    private val remote = FlexRemoteClient(File(application.cacheDir, "flex_http_cache"))
 
     private val _uiState = MutableStateFlow(
         FlexUiState(
             profiles = FlexStarterData.profiles,
             posts = FlexStarterData.posts,
             followingUserIds = setOf("u_maya", "u_devon"),
+            followerUserIds = setOf("u_maya", "u_devon", "u_elena"),
             activityItems = FlexStarterData.activityItems,
+            conversations = FlexStarterData.starterConversations,
             trendingTopics = FlexStarterData.trendingTopics,
             isSupabaseConfigured = ServiceConfig.isSupabaseConfigured,
-            isTwilioConfigured = ServiceConfig.isTwilioConfigured,
+            isTwilioConfigured = ServiceConfig.isTwilioConfigured || ServiceConfig.isSupabaseConfigured,
             isMailchimpConfigured = ServiceConfig.isMailchimpConfigured
         )
     )
     val uiState: StateFlow<FlexUiState> = _uiState.asStateFlow()
+
+    private var savedAvatarUri: String? = null
+    private var savedBannerUri: String? = null
+    private var cachedProfilesMap: MutableMap<String, UserProfile> = mutableMapOf()
+    private var pendingPhoneChange: Boolean = false
+    private var activeUserIdForPrefs: String? = null
 
     init {
         viewModelScope.launch {
@@ -66,16 +91,297 @@ class FlexViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             prefsStore.privacyFlow.collect { privacy ->
                 _uiState.update { state ->
+                    val updatedUser = state.currentUser?.copy(privacy = privacy)
                     state.copy(
-                        currentUser = state.currentUser?.copy(privacy = privacy)
+                        currentUser = updatedUser,
+                        profiles = if (updatedUser != null) {
+                            state.profiles.map { if (it.id == updatedUser.id) updatedUser else it }
+                        } else state.profiles
                     )
                 }
+            }
+        }
+        viewModelScope.launch {
+            prefsStore.profileMediaFlow.collect { (avatar, banner) ->
+                savedAvatarUri = avatar
+                savedBannerUri = banner
+                _uiState.update { state ->
+                    val current = state.currentUser ?: return@update state
+                    val nextAvatar = current.avatarUriString?.takeIf { it.startsWith("https://") } ?: avatar ?: current.avatarUriString
+                    val nextBanner = current.bannerUriString?.takeIf { it.startsWith("https://") } ?: banner ?: current.bannerUriString
+                    if (nextAvatar == current.avatarUriString && nextBanner == current.bannerUriString) {
+                        return@update state
+                    }
+                    val updated = current.copy(avatarUriString = nextAvatar, bannerUriString = nextBanner)
+                    state.copy(
+                        currentUser = updated,
+                        profiles = state.profiles.map { if (it.id == current.id) updated else it },
+                        posts = state.posts.map {
+                            if (it.authorId == current.id) it.copy(authorAvatarUriString = nextAvatar) else it
+                        }
+                    )
+                }
+            }
+        }
+
+        // Hydrate cached data immediately for instant startup & offline resilience
+        viewModelScope.launch {
+            val cachedProfiles = cacheStore.loadProfiles()
+            cachedProfiles.forEach { cachedProfilesMap[it.id] = it }
+            val cachedPosts = cacheStore.loadPosts()
+            val cachedSession = cacheStore.loadSession()
+
+            if (cachedSession != null) {
+                remote.restoreSession(cachedSession)
+                val restoredProfile = cachedProfilesMap[cachedSession.userId] ?: buildDefaultProfile(
+                    userId = cachedSession.userId,
+                    displayName = cachedSession.displayName
+                        ?: cachedSession.email?.substringBefore("@")?.replaceFirstChar { it.uppercase() }
+                        ?: "Flex Member",
+                    handle = (cachedSession.displayName ?: cachedSession.email?.substringBefore("@") ?: "flex")
+                        .lowercase().replace(Regex("[^a-z0-9_]"), "").ifBlank { "flex_${cachedSession.userId.takeLast(4)}" },
+                    email = cachedSession.email,
+                    phoneE164 = cachedSession.phone,
+                    phoneVerified = cachedSession.phoneVerified,
+                    provider = detectProvider(cachedSession.provider)
+                )
+                activeUserIdForPrefs = restoredProfile.id
+                val engagement = cacheStore.loadEngagement(restoredProfile.id)
+                _uiState.update { state ->
+                    val mergedProfiles = mergeProfiles(cachedProfiles, state.profiles, restoredProfile)
+                    val mergedPosts = if (cachedPosts.isNotEmpty()) cachedPosts else state.posts
+                    state.copy(
+                        currentUser = restoredProfile,
+                        profiles = mergedProfiles,
+                        posts = mergedPosts,
+                        likedPostIds = engagement.likedPostIds,
+                        repostedPostIds = engagement.repostedPostIds,
+                        bookmarkedPostIds = engagement.bookmarkedPostIds,
+                        followingUserIds = if (engagement.followingUserIds.isNotEmpty()) engagement.followingUserIds else state.followingUserIds,
+                        blockedUsers = engagement.blockedUsers,
+                        reports = engagement.reports
+                    )
+                }
+            } else {
+                val engagement = cacheStore.loadEngagement(null)
+                _uiState.update { state ->
+                    val mergedProfiles = if (cachedProfiles.isNotEmpty()) {
+                        mergeProfiles(cachedProfiles, state.profiles, null)
+                    } else state.profiles
+                    val mergedPosts = if (cachedPosts.isNotEmpty()) cachedPosts else state.posts
+                    state.copy(
+                        profiles = mergedProfiles,
+                        posts = mergedPosts,
+                        likedPostIds = engagement.likedPostIds,
+                        repostedPostIds = engagement.repostedPostIds,
+                        bookmarkedPostIds = engagement.bookmarkedPostIds,
+                        blockedUsers = engagement.blockedUsers,
+                        reports = engagement.reports
+                    )
+                }
+            }
+
+            if (ServiceConfig.isSupabaseConfigured) {
+                syncFromRemote()
             }
         }
     }
 
     // -------------------------------------------------------------------------
-    // Auth Gate & Providers (Google, Email, Phone via Twilio)
+    // Remote Sync & Persistence Helpers
+    // -------------------------------------------------------------------------
+
+    private suspend fun syncFromRemote() {
+        if (!ServiceConfig.isSupabaseConfigured) return
+        _uiState.update { it.copy(isSyncing = true) }
+
+        val currentUser = _uiState.value.currentUser
+        val remoteProfiles = remote.fetchProfiles().getOrDefault(emptyList())
+        remoteProfiles.forEach { rp ->
+            val existing = cachedProfilesMap[rp.id]
+            // Preserve local avatar/banner/email/bio if remote column is blank
+            val merged = rp.copy(
+                avatarUriString = rp.avatarUriString ?: existing?.avatarUriString,
+                bannerUriString = rp.bannerUriString ?: existing?.bannerUriString,
+                email = rp.email ?: existing?.email,
+                phoneE164 = rp.phoneE164 ?: existing?.phoneE164,
+                phoneVerified = rp.phoneVerified || (existing?.phoneVerified == true && rp.phoneE164 == existing.phoneE164),
+                authProvider = existing?.authProvider ?: rp.authProvider
+            )
+            cachedProfilesMap[merged.id] = merged
+        }
+
+        val activeUserAfterProfiles = currentUser?.let { cu ->
+            cachedProfilesMap[cu.id]?.copy(
+                email = cu.email ?: cachedProfilesMap[cu.id]?.email,
+                authProvider = cu.authProvider,
+                avatarUriString = cachedProfilesMap[cu.id]?.avatarUriString ?: cu.avatarUriString,
+                bannerUriString = cachedProfilesMap[cu.id]?.bannerUriString ?: cu.bannerUriString
+            ) ?: cu
+        }
+
+        val likedIds = if (remote.session != null) {
+            remote.fetchUserPostIdsFromTable("post_likes").getOrNull()
+        } else null
+        val repostedIds = if (remote.session != null) {
+            remote.fetchUserPostIdsFromTable("post_reposts").getOrNull()
+        } else null
+        val bookmarkedIds = if (remote.session != null) {
+            remote.fetchUserPostIdsFromTable("bookmarks").getOrNull()
+        } else null
+        val remoteFollowingIds = if (remote.session != null) {
+            remote.fetchUserFollowingIds().getOrNull()
+        } else null
+
+        val allProfilesMap = HashMap<String, UserProfile>(cachedProfilesMap).apply {
+            FlexStarterData.profiles.forEach { putIfAbsent(it.id, it) }
+            activeUserAfterProfiles?.let { put(it.id, it) }
+        }
+
+        val fetchedPostsRaw = remote.fetchPosts(allProfilesMap).getOrDefault(emptyList())
+        val effectiveLiked = likedIds ?: _uiState.value.likedPostIds
+        val effectiveReposted = repostedIds ?: _uiState.value.repostedPostIds
+        val effectiveBookmarked = bookmarkedIds ?: _uiState.value.bookmarkedPostIds
+
+        // Subtract the current user's own single like/repost from the server total
+        // because FlexUiState.likesCountFor adds +1 when post.id is in likedPostIds.
+        val normalizedRemotePosts = fetchedPostsRaw.map { post ->
+            val adjustedLikes = (post.baseLikesCount - if (post.id in effectiveLiked) 1 else 0).coerceAtLeast(0)
+            val adjustedReposts = (post.baseRepostsCount - if (post.id in effectiveReposted) 1 else 0).coerceAtLeast(0)
+            post.copy(
+                baseLikesCount = adjustedLikes,
+                baseRepostsCount = adjustedReposts
+            )
+        }
+
+        _uiState.update { state ->
+            val remoteIds = normalizedRemotePosts.map { it.id }.toSet()
+            // Preserve any locally-authored posts that haven't received a server UUID yet
+            val localUserPosts = state.posts.filter { p ->
+                p.id !in remoteIds && !isUuid(p.id) && p.authorId == activeUserAfterProfiles?.id
+            }
+            val starterFallback = if (normalizedRemotePosts.isEmpty()) {
+                state.posts.filter { it.id !in remoteIds }
+            } else emptyList()
+            val finalPosts = (localUserPosts + normalizedRemotePosts + starterFallback)
+                .distinctBy { it.id }
+                .sortedByDescending { it.createdAtMillis }
+                .map { post ->
+                    val author = allProfilesMap[post.authorId]
+                    if (author != null) {
+                        post.copy(
+                            authorName = author.displayName,
+                            authorHandle = author.handle,
+                            authorAvatarUriString = author.avatarUriString ?: post.authorAvatarUriString,
+                            authorVerified = author.isVerified,
+                            authorLikesVisibility = author.privacy.likesVisibility
+                        )
+                    } else post
+                }
+
+            val finalProfiles = mergeProfiles(
+                remoteProfiles = cachedProfilesMap.values.toList(),
+                existing = state.profiles,
+                currentUser = activeUserAfterProfiles
+            )
+
+            state.copy(
+                currentUser = activeUserAfterProfiles,
+                profiles = finalProfiles,
+                posts = finalPosts,
+                likedPostIds = effectiveLiked,
+                repostedPostIds = effectiveReposted,
+                bookmarkedPostIds = effectiveBookmarked,
+                followingUserIds = remoteFollowingIds?.takeIf { it.isNotEmpty() } ?: state.followingUserIds,
+                isSyncing = false
+            )
+        }
+        persistAllToCache()
+    }
+
+    private fun persistAllToCache() {
+        val snapshot = _uiState.value
+        val uid = snapshot.currentUser?.id ?: activeUserIdForPrefs
+        snapshot.currentUser?.let { cachedProfilesMap[it.id] = it }
+        snapshot.profiles.forEach { p ->
+            if (!p.id.startsWith("u_")) {
+                cachedProfilesMap[p.id] = p
+            }
+        }
+        viewModelScope.launch {
+            cacheStore.saveProfiles(cachedProfilesMap.values.toList())
+            cacheStore.savePosts(snapshot.posts)
+            cacheStore.saveEngagement(
+                userId = uid,
+                likedPostIds = snapshot.likedPostIds,
+                repostedPostIds = snapshot.repostedPostIds,
+                bookmarkedPostIds = snapshot.bookmarkedPostIds,
+                followingUserIds = snapshot.followingUserIds,
+                blockedUsers = snapshot.blockedUsers,
+                reports = snapshot.reports
+            )
+        }
+    }
+
+    private fun mergeProfiles(
+        remoteProfiles: List<UserProfile>,
+        existing: List<UserProfile>,
+        currentUser: UserProfile?
+    ): List<UserProfile> {
+        val map = LinkedHashMap<String, UserProfile>()
+        currentUser?.let { map[it.id] = it }
+        remoteProfiles.forEach { map[it.id] = it }
+        existing.forEach { map.putIfAbsent(it.id, it) }
+        return map.values.toList()
+    }
+
+    private fun isUuid(value: String): Boolean =
+        Regex("^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$").matches(value)
+
+    private fun detectProvider(raw: String?): AuthProvider = when (raw?.lowercase()) {
+        "google" -> AuthProvider.GOOGLE
+        "facebook", "meta" -> AuthProvider.META
+        "phone" -> AuthProvider.PHONE_TWILIO
+        "email" -> AuthProvider.EMAIL
+        else -> AuthProvider.EMAIL
+    }
+
+    private fun buildDefaultProfile(
+        userId: String,
+        displayName: String,
+        handle: String,
+        email: String?,
+        phoneE164: String?,
+        phoneVerified: Boolean,
+        provider: AuthProvider
+    ): UserProfile {
+        val initials = displayName.split(" ")
+            .mapNotNull { it.firstOrNull()?.uppercaseChar() }
+            .take(2)
+            .joinToString("")
+            .ifBlank { "FX" }
+        return UserProfile(
+            id = userId,
+            handle = handle,
+            displayName = displayName,
+            bio = "",
+            avatarUriString = savedAvatarUri,
+            bannerUriString = savedBannerUri,
+            avatarInitials = initials,
+            avatarColorIndex = (userId.hashCode() and 0x7fffffff) % 6,
+            isVerified = phoneVerified,
+            phoneVerified = phoneVerified,
+            phoneE164 = phoneE164,
+            email = email,
+            followersCount = 0,
+            followingCount = _uiState.value.followingUserIds.size,
+            privacy = _uiState.value.currentUser?.privacy ?: PrivacySettings(),
+            authProvider = provider
+        )
+    }
+
+    // -------------------------------------------------------------------------
+    // Auth Gate & Providers (Google, Email)
     // -------------------------------------------------------------------------
 
     fun requireAuth(reason: String, initialTab: AuthSheetTab = AuthSheetTab.SIGN_IN): Boolean {
@@ -105,6 +411,7 @@ class FlexViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun dismissAuthSheet() {
+        pendingPhoneChange = false
         _uiState.update { it.copy(authPrompt = AuthPromptState(isVisible = false)) }
     }
 
@@ -129,30 +436,31 @@ class FlexViewModel(application: Application) : AndroidViewModel(application) {
             if (ServiceConfig.isSupabaseConfigured) {
                 remote.signInWithEmail(cleanEmail, password).fold(
                     onSuccess = { session ->
+                        val name = session.displayName
+                            ?: cleanEmail.substringBefore("@").replaceFirstChar { it.uppercase() }
+                        val handle = name.lowercase().replace(Regex("[^a-z0-9_]"), "")
+                            .ifBlank { cleanEmail.substringBefore("@").lowercase().replace(Regex("[^a-z0-9_]"), "") }
                         completeSignIn(
                             userId = session.userId,
-                            displayName = cleanEmail.substringBefore("@").replaceFirstChar { it.uppercase() },
-                            handle = cleanEmail.substringBefore("@").lowercase().replace(Regex("[^a-z0-9_]"), ""),
+                            displayName = name,
+                            handle = handle,
                             email = session.email ?: cleanEmail,
-                            phoneE164 = null,
-                            phoneVerified = false,
+                            phoneE164 = session.phone,
+                            phoneVerified = session.phoneVerified,
                             provider = AuthProvider.EMAIL
                         )
                     },
-                    onFailure = { setAuthError(it.message ?: "Unable to sign in.") }
+                    onFailure = {
+                        setAuthError(
+                            FlexRemoteClient.sanitizeUserMessage(
+                                it.message,
+                                "Unable to sign in right now. Please try again."
+                            )
+                        )
+                    }
                 )
             } else {
-                val baseName = cleanEmail.substringBefore("@").replaceFirstChar { it.uppercase() }
-                val handle = cleanEmail.substringBefore("@").lowercase().replace(Regex("[^a-z0-9_]"), "").ifBlank { "flexuser" }
-                completeSignIn(
-                    userId = "local_${handle}",
-                    displayName = baseName,
-                    handle = handle,
-                    email = cleanEmail,
-                    phoneE164 = null,
-                    phoneVerified = false,
-                    provider = AuthProvider.EMAIL
-                )
+                setAuthError("Sign-in is temporarily unavailable. Please try again shortly.")
             }
         }
     }
@@ -192,147 +500,120 @@ class FlexViewModel(application: Application) : AndroidViewModel(application) {
                             provider = AuthProvider.EMAIL
                         )
                     },
-                    onFailure = { setAuthError(it.message ?: "Could not create account.") }
-                )
-            } else {
-                completeSignIn(
-                    userId = "local_${cleanHandle}",
-                    displayName = cleanName,
-                    handle = cleanHandle,
-                    email = cleanEmail,
-                    phoneE164 = null,
-                    phoneVerified = false,
-                    provider = AuthProvider.EMAIL
-                )
-            }
-        }
-    }
-
-    fun signInWithGoogleToken(idToken: String?, fallbackName: String = "Flex Creator", fallbackEmail: String = "creator@flex.app") {
-        viewModelScope.launch {
-            setAuthLoading(true)
-            if (ServiceConfig.isSupabaseConfigured && !idToken.isNullOrBlank()) {
-                remote.signInWithGoogleIdToken(idToken).fold(
-                    onSuccess = { session ->
-                        val name = session.email?.substringBefore("@")?.replaceFirstChar { it.uppercase() } ?: fallbackName
-                        val handle = name.lowercase().replace(Regex("[^a-z0-9_]"), "").ifBlank { "flexgoogle" }
-                        completeSignIn(
-                            userId = session.userId,
-                            displayName = name,
-                            handle = handle,
-                            email = session.email,
-                            phoneE164 = null,
-                            phoneVerified = false,
-                            provider = AuthProvider.GOOGLE
-                        )
-                    },
-                    onFailure = { setAuthError(it.message ?: "Google sign in failed.") }
-                )
-            } else {
-                val handle = fallbackEmail.substringBefore("@").lowercase().replace(Regex("[^a-z0-9_]"), "").ifBlank { "flexgoogle" }
-                completeSignIn(
-                    userId = "local_google_$handle",
-                    displayName = fallbackName,
-                    handle = handle,
-                    email = fallbackEmail,
-                    phoneE164 = null,
-                    phoneVerified = false,
-                    provider = AuthProvider.GOOGLE
-                )
-            }
-        }
-    }
-
-    fun sendTwilioCode(phoneInput: String) {
-        val cleaned = phoneInput.trim().replace(" ", "").replace("-", "")
-        val e164 = if (cleaned.startsWith("+")) cleaned else "+$cleaned"
-        if (!Regex("^\\+[1-9]\\d{7,14}$").matches(e164)) {
-            setAuthError("Enter a valid phone number with country code (e.g. +14155550123).")
-            return
-        }
-        viewModelScope.launch {
-            setAuthLoading(true)
-            if (ServiceConfig.isTwilioConfigured) {
-                remote.sendTwilioOtp(e164).fold(
-                    onSuccess = {
-                        _uiState.update {
-                            it.copy(
-                                authPrompt = it.authPrompt.copy(
-                                    isLoading = false,
-                                    pendingOtpPhone = e164,
-                                    otpSent = true,
-                                    errorMessage = null,
-                                    statusMessage = "6-digit Twilio verification code sent to $e164."
-                                )
+                    onFailure = {
+                        setAuthError(
+                            FlexRemoteClient.sanitizeUserMessage(
+                                it.message,
+                                "Could not create your account. Please try again."
                             )
-                        }
-                    },
-                    onFailure = { setAuthError(it.message ?: "Unable to send SMS code.") }
+                        )
+                    }
                 )
             } else {
-                _uiState.update {
-                    it.copy(
-                        authPrompt = it.authPrompt.copy(
-                            isLoading = false,
-                            pendingOtpPhone = e164,
-                            otpSent = true,
-                            errorMessage = null,
-                            statusMessage = "Preview mode: enter any 6-digit code to verify (connect Twilio Edge Function in Secrets for live SMS)."
-                        )
-                    )
-                }
+                setAuthError("Sign-up is temporarily unavailable. Please try again shortly.")
             }
         }
     }
 
-    fun verifyTwilioCode(codeInput: String) {
-        val phone = _uiState.value.authPrompt.pendingOtpPhone ?: return
-        val code = codeInput.trim()
-        if (!Regex("^\\d{6}$").matches(code)) {
-            setAuthError("Enter the 6-digit verification code.")
-            return
-        }
+    fun signInWithGoogleToken(idToken: String?, fallbackName: String = "Flex Member", fallbackEmail: String = "") {
         viewModelScope.launch {
             setAuthLoading(true)
-            val approved = if (ServiceConfig.isTwilioConfigured) {
-                remote.checkTwilioOtp(phone, code).getOrDefault(false)
-            } else {
-                true
-            }
-            if (!approved) {
-                setAuthError("Invalid or expired verification code. Please try again.")
+            if (!ServiceConfig.isSupabaseConfigured) {
+                setAuthError("Google sign-in is temporarily unavailable. Please try again shortly.")
                 return@launch
             }
-            val existing = _uiState.value.currentUser
-            if (existing != null) {
-                _uiState.update {
-                    it.copy(
-                        currentUser = existing.copy(phoneVerified = true, phoneE164 = phone),
-                        authPrompt = AuthPromptState(isVisible = false),
-                        snackbarMessage = "Phone number verified with Twilio"
+            if (idToken.isNullOrBlank()) {
+                signInWithGoogleOAuthBrowser()
+                return@launch
+            }
+            remote.signInWithGoogleIdToken(idToken).fold(
+                onSuccess = { session ->
+                    val name = session.displayName
+                        ?: fallbackName.takeIf { it.isNotBlank() }
+                        ?: session.email?.substringBefore("@")?.replaceFirstChar { it.uppercase() }
+                        ?: "Flex Member"
+                    val handle = name.lowercase().replace(Regex("[^a-z0-9_]"), "")
+                        .ifBlank { "flex_${session.userId.takeLast(4)}" }
+                    completeSignIn(
+                        userId = session.userId,
+                        displayName = name,
+                        handle = handle,
+                        email = session.email ?: fallbackEmail.ifBlank { null },
+                        phoneE164 = session.phone,
+                        phoneVerified = session.phoneVerified,
+                        provider = AuthProvider.GOOGLE
+                    )
+                },
+                onFailure = {
+                    setAuthError(
+                        FlexRemoteClient.sanitizeUserMessage(
+                            it.message,
+                            "Google sign-in failed. Please try again."
+                        )
                     )
                 }
-            } else {
-                val suffix = phone.takeLast(4)
-                completeSignIn(
-                    userId = "local_phone_$suffix",
-                    displayName = "Flex Member",
-                    handle = "flex_$suffix",
-                    email = null,
-                    phoneE164 = phone,
-                    phoneVerified = true,
-                    provider = AuthProvider.PHONE_TWILIO
-                )
-            }
+            )
         }
     }
 
-    fun resetPhoneStep() {
+    fun signInWithGoogleOAuthBrowser() {
+        val oauthUrl = remote.buildGoogleOAuthUrl()
+        if (oauthUrl != null) {
+            runCatching {
+                val intent = Intent(Intent.ACTION_VIEW, Uri.parse(oauthUrl)).apply {
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+                getApplication<Application>().startActivity(intent)
+                setAuthLoading(false)
+            }.onFailure {
+                setAuthError("Could not open Google sign-in in your browser.")
+            }
+        } else {
+            setAuthError("Google sign-in is temporarily unavailable. Please try again shortly.")
+        }
+    }
+
+    fun reportAuthError(message: String) {
+        setAuthError(
+            FlexRemoteClient.sanitizeUserMessage(
+                message,
+                "Sign-in could not be completed. Please try again."
+            )
+        )
+    }
+
+    // -------------------------------------------------------------------------
+    // Account Settings: Bond, Verify, or Verified-Unbond Phone Number
+    // -------------------------------------------------------------------------
+
+    fun openPhoneLinkDialog() {
         _uiState.update {
             it.copy(
-                authPrompt = it.authPrompt.copy(
+                phoneLink = PhoneLinkState(
+                    isDialogOpen = true,
+                    pendingPhoneE164 = it.currentUser?.phoneE164
+                )
+            )
+        }
+    }
+
+    fun dismissPhoneLinkDialog() {
+        pendingPhoneChange = false
+        _uiState.update { it.copy(phoneLink = PhoneLinkState(isDialogOpen = false)) }
+    }
+
+    fun clearPhoneLinkFeedback() {
+        _uiState.update {
+            it.copy(phoneLink = it.phoneLink.copy(errorMessage = null, statusMessage = null))
+        }
+    }
+
+    fun resetPhoneLinkStep() {
+        _uiState.update {
+            it.copy(
+                phoneLink = it.phoneLink.copy(
                     otpSent = false,
-                    pendingOtpPhone = null,
+                    unbondMode = false,
                     errorMessage = null,
                     statusMessage = null
                 )
@@ -340,8 +621,340 @@ class FlexViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun openManualPinEntry(phoneInput: String, forUnbond: Boolean = false) {
+        val e164 = normalizePhoneE164(phoneInput) ?: _uiState.value.currentUser?.phoneE164
+        if (e164 == null) {
+            _uiState.update {
+                it.copy(phoneLink = it.phoneLink.copy(errorMessage = "Enter a valid phone number with country code (e.g. +14155550123)."))
+            }
+            return
+        }
+        _uiState.update {
+            it.copy(
+                phoneLink = it.phoneLink.copy(
+                    pendingPhoneE164 = e164,
+                    otpSent = true,
+                    unbondMode = forUnbond,
+                    errorMessage = null,
+                    statusMessage = "Enter the SMS verification code sent to $e164."
+                )
+            )
+        }
+    }
+
+    fun startVerifiedPhoneRemoval() {
+        val phone = _uiState.value.currentUser?.phoneE164
+        if (phone.isNullOrBlank()) return
+        sendPhoneLinkCode(phoneInput = phone, forUnbond = true)
+    }
+
+    fun savePhoneNumberToAccount(phoneInput: String) {
+        val current = _uiState.value.currentUser ?: run {
+            _uiState.update {
+                it.copy(phoneLink = it.phoneLink.copy(errorMessage = "Please sign in first to link a phone number."))
+            }
+            return
+        }
+        val e164 = normalizePhoneE164(phoneInput) ?: run {
+            _uiState.update {
+                it.copy(phoneLink = it.phoneLink.copy(errorMessage = "Enter a valid phone number with country code (e.g. +14155550123)."))
+            }
+            return
+        }
+        val changed = e164 != current.phoneE164
+        val updated = current.copy(
+            phoneE164 = e164,
+            phoneVerified = if (changed) false else current.phoneVerified
+        )
+        applyUserUpdate(updated)
+        _uiState.update {
+            it.copy(
+                phoneLink = PhoneLinkState(isDialogOpen = false),
+                snackbarMessage = "Phone number linked to your account"
+            )
+        }
+        viewModelScope.launch {
+            if (ServiceConfig.isSupabaseConfigured) {
+                remote.upsertProfile(updated)
+            }
+        }
+    }
+
+    fun removeLinkedPhoneNumber() {
+        val current = _uiState.value.currentUser ?: return
+        val updated = current.copy(phoneE164 = null, phoneVerified = false)
+        applyUserUpdate(updated)
+        _uiState.update {
+            it.copy(
+                phoneLink = PhoneLinkState(isDialogOpen = false),
+                snackbarMessage = "Phone number removed from your account"
+            )
+        }
+        viewModelScope.launch {
+            if (ServiceConfig.isSupabaseConfigured) {
+                remote.upsertProfile(updated)
+            }
+        }
+    }
+
+    fun sendPhoneLinkCode(phoneInput: String, forUnbond: Boolean = false) {
+        val current = _uiState.value.currentUser ?: run {
+            _uiState.update {
+                it.copy(phoneLink = it.phoneLink.copy(errorMessage = "Please sign in first to verify a phone number."))
+            }
+            return
+        }
+        val e164 = normalizePhoneE164(phoneInput) ?: run {
+            _uiState.update {
+                it.copy(phoneLink = it.phoneLink.copy(errorMessage = "Enter a valid phone number with country code (e.g. +14155550123)."))
+            }
+            return
+        }
+
+        if (!forUnbond) {
+            // Bond number right away so it stays linked even if user verifies later.
+            val updated = current.copy(
+                phoneE164 = e164,
+                phoneVerified = if (e164 != current.phoneE164) false else current.phoneVerified
+            )
+            applyUserUpdate(updated)
+        }
+
+        _uiState.update { state ->
+            state.copy(
+                phoneLink = state.phoneLink.copy(
+                    isLoading = true,
+                    pendingPhoneE164 = e164,
+                    unbondMode = forUnbond,
+                    errorMessage = null,
+                    statusMessage = null
+                )
+            )
+        }
+
+        viewModelScope.launch {
+            if (ServiceConfig.isSupabaseConfigured || ServiceConfig.isTwilioConfigured) {
+                remote.sendPhoneOtp(e164, isSignedIn = true).fold(
+                    onSuccess = { outcome ->
+                        pendingPhoneChange = outcome.usedPhoneChange
+                        // ALWAYS advance to the PIN entry box so the user can enter any SMS code they received.
+                        _uiState.update {
+                            it.copy(
+                                phoneLink = it.phoneLink.copy(
+                                    isLoading = false,
+                                    pendingPhoneE164 = e164,
+                                    otpSent = true,
+                                    unbondMode = forUnbond,
+                                    errorMessage = null,
+                                    statusMessage = outcome.noticeMessage
+                                        ?: if (forUnbond) {
+                                            "Verification code sent to $e164. Enter it below to remove this number."
+                                        } else {
+                                            "Verification code sent to $e164. Enter the code below."
+                                        }
+                                )
+                            )
+                        }
+                    },
+                    onFailure = {
+                        // Even on network delay, still reveal the PIN text box so a received code can be entered immediately.
+                        _uiState.update { state ->
+                            state.copy(
+                                phoneLink = state.phoneLink.copy(
+                                    isLoading = false,
+                                    pendingPhoneE164 = e164,
+                                    otpSent = true,
+                                    unbondMode = forUnbond,
+                                    errorMessage = null,
+                                    statusMessage = "If you received an SMS code at $e164, enter it below to validate."
+                                )
+                            )
+                        }
+                    }
+                )
+            } else {
+                _uiState.update {
+                    it.copy(
+                        phoneLink = it.phoneLink.copy(
+                            isLoading = false,
+                            pendingPhoneE164 = e164,
+                            otpSent = true,
+                            unbondMode = forUnbond,
+                            errorMessage = null,
+                            statusMessage = "Enter the SMS verification code sent to $e164."
+                        )
+                    )
+                }
+            }
+        }
+    }
+
+    fun resendPhoneLinkCode() {
+        val link = _uiState.value.phoneLink
+        val phone = link.pendingPhoneE164 ?: _uiState.value.currentUser?.phoneE164 ?: return
+        sendPhoneLinkCode(phone, forUnbond = link.unbondMode)
+    }
+
+    fun verifyPhoneLinkCode(codeInput: String) {
+        val link = _uiState.value.phoneLink
+        val phone = link.pendingPhoneE164 ?: _uiState.value.currentUser?.phoneE164 ?: return
+        val code = codeInput.trim()
+        if (!Regex("^\\d{4,8}$").matches(code)) {
+            _uiState.update {
+                it.copy(phoneLink = it.phoneLink.copy(errorMessage = "Enter the digit code sent to your phone."))
+            }
+            return
+        }
+        viewModelScope.launch {
+            _uiState.update {
+                it.copy(phoneLink = it.phoneLink.copy(isLoading = true, errorMessage = null))
+            }
+            if (!ServiceConfig.isSupabaseConfigured && !ServiceConfig.isTwilioConfigured) {
+                _uiState.update {
+                    it.copy(phoneLink = it.phoneLink.copy(isLoading = false, errorMessage = "Verification is temporarily unavailable."))
+                }
+                return@launch
+            }
+            remote.verifyPhoneOtp(phone, code, isPhoneChange = pendingPhoneChange).fold(
+                onSuccess = { result ->
+                    if (!result.approved) {
+                        _uiState.update {
+                            it.copy(
+                                phoneLink = it.phoneLink.copy(
+                                    isLoading = false,
+                                    errorMessage = "Invalid or expired verification code. Please try again."
+                                )
+                            )
+                        }
+                        return@fold
+                    }
+                    pendingPhoneChange = false
+                    remote.session?.let { cacheStore.saveSession(it) }
+                    val existing = _uiState.value.currentUser
+                    if (existing != null) {
+                        if (link.unbondMode) {
+                            val updated = existing.copy(phoneE164 = null, phoneVerified = false, isVerified = false)
+                            applyUserUpdate(updated)
+                            _uiState.update {
+                                it.copy(
+                                    phoneLink = PhoneLinkState(isDialogOpen = false),
+                                    snackbarMessage = "Verified and removed phone number"
+                                )
+                            }
+                            if (ServiceConfig.isSupabaseConfigured) remote.upsertProfile(updated)
+                        } else {
+                            val updated = existing.copy(phoneVerified = true, isVerified = true, phoneE164 = phone)
+                            applyUserUpdate(updated)
+                            _uiState.update {
+                                it.copy(
+                                    phoneLink = PhoneLinkState(isDialogOpen = false),
+                                    snackbarMessage = "Phone number verified and linked"
+                                )
+                            }
+                            if (ServiceConfig.isSupabaseConfigured) remote.upsertProfile(updated)
+                        }
+                    } else {
+                        dismissPhoneLinkDialog()
+                    }
+                },
+                onFailure = {
+                    _uiState.update { state ->
+                        state.copy(
+                            phoneLink = state.phoneLink.copy(
+                                isLoading = false,
+                                errorMessage = FlexRemoteClient.sanitizeUserMessage(
+                                    it.message,
+                                    "Invalid or expired verification code. Please try again."
+                                )
+                            )
+                        )
+                    }
+                }
+            )
+        }
+    }
+
+    private fun normalizePhoneE164(phoneInput: String): String? {
+        val cleaned = phoneInput.trim().replace(" ", "").replace("-", "").replace("(", "").replace(")", "")
+        if (cleaned.isBlank()) return null
+        val e164 = if (cleaned.startsWith("+")) cleaned else "+$cleaned"
+        return if (Regex("^\\+[1-9]\\d{7,14}$").matches(e164)) e164 else null
+    }
+
+    fun handleOAuthCallback(uri: Uri) {
+        if (uri.scheme != "com.aistudio.flexsocial.qxvktr" || uri.host != "login-callback") return
+        val fragment = uri.fragment.orEmpty()
+        val params = fragment.split("&").mapNotNull { part ->
+            val idx = part.indexOf('=')
+            if (idx > 0) part.substring(0, idx) to Uri.decode(part.substring(idx + 1)) else null
+        }.toMap()
+        val errorDesc = params["error_description"] ?: uri.getQueryParameter("error_description")
+            ?: params["error"] ?: uri.getQueryParameter("error")
+        if (!errorDesc.isNullOrBlank()) {
+            _uiState.update {
+                it.copy(
+                    authPrompt = it.authPrompt.copy(
+                        isVisible = true,
+                        isLoading = false,
+                        errorMessage = FlexRemoteClient.sanitizeUserMessage(
+                            errorDesc,
+                            "Sign-in was cancelled or could not be completed."
+                        )
+                    )
+                )
+            }
+            return
+        }
+        val accessToken = params["access_token"] ?: uri.getQueryParameter("access_token")
+        if (accessToken.isNullOrBlank()) return
+        viewModelScope.launch {
+            setAuthLoading(true)
+            remote.fetchCurrentUser(accessToken).fold(
+                onSuccess = { session ->
+                    val detectedProvider = detectProvider(session.provider)
+                    val displayName = session.displayName
+                        ?: session.email?.substringBefore("@")?.replaceFirstChar { it.uppercase() }
+                        ?: "Flex Member"
+                    val handle = displayName.lowercase().replace(Regex("[^a-z0-9_]"), "")
+                        .ifBlank { "flex_${session.userId.takeLast(4)}" }
+                    completeSignIn(
+                        userId = session.userId,
+                        displayName = displayName,
+                        handle = handle,
+                        email = session.email,
+                        phoneE164 = session.phone,
+                        phoneVerified = session.phoneVerified,
+                        provider = detectedProvider
+                    )
+                },
+                onFailure = {
+                    val msg = FlexRemoteClient.sanitizeUserMessage(
+                        it.message,
+                        "Could not finish signing in. Please try again."
+                    )
+                    _uiState.update { state ->
+                        state.copy(
+                            authPrompt = state.authPrompt.copy(
+                                isVisible = true,
+                                isLoading = false,
+                                errorMessage = msg
+                            )
+                        )
+                    }
+                }
+            )
+        }
+    }
+
+    fun resetPhoneStep() {
+        resetPhoneLinkStep()
+    }
+
     fun signOut() {
+        // Save current profile/posts/engagement cache BEFORE clearing active session
+        persistAllToCache()
         remote.signOut()
+        viewModelScope.launch { cacheStore.saveSession(null) }
         _uiState.update {
             it.copy(
                 currentUser = null,
@@ -359,34 +972,75 @@ class FlexViewModel(application: Application) : AndroidViewModel(application) {
         phoneVerified: Boolean,
         provider: AuthProvider
     ) {
-        val initials = displayName.split(" ")
-            .mapNotNull { it.firstOrNull()?.uppercaseChar() }
-            .take(2)
-            .joinToString("")
-            .ifBlank { "FX" }
-        val profile = UserProfile(
-            id = userId,
-            handle = handle,
+        activeUserIdForPrefs = userId
+        val cached = cachedProfilesMap[userId]
+        val profile = (cached ?: buildDefaultProfile(
+            userId = userId,
             displayName = displayName,
-            bio = "New on Flex. Sharing ideas, threads, and moments.",
-            avatarInitials = initials,
-            avatarColorIndex = 0,
-            isVerified = phoneVerified,
-            phoneVerified = phoneVerified,
-            phoneE164 = phoneE164,
+            handle = handle,
             email = email,
-            followersCount = 0,
-            followingCount = _uiState.value.followingUserIds.size,
-            authProvider = provider
+            phoneE164 = phoneE164,
+            phoneVerified = phoneVerified,
+            provider = provider
+        )).copy(
+            email = email ?: cached?.email,
+            phoneE164 = cached?.phoneE164 ?: phoneE164,
+            phoneVerified = (cached?.phoneVerified == true) || phoneVerified,
+            isVerified = (cached?.isVerified == true) || phoneVerified,
+            authProvider = provider,
+            avatarUriString = cached?.avatarUriString ?: savedAvatarUri,
+            bannerUriString = cached?.bannerUriString ?: savedBannerUri
         )
+        cachedProfilesMap[userId] = profile
+
+        viewModelScope.launch {
+            cacheStore.saveSession(remote.session)
+            val engagement = cacheStore.loadEngagement(userId)
+            _uiState.update { state ->
+                val mergedProfiles = mergeProfiles(cachedProfilesMap.values.toList(), state.profiles, profile)
+                state.copy(
+                    currentUser = profile,
+                    profiles = mergedProfiles,
+                    likedPostIds = engagement.likedPostIds,
+                    repostedPostIds = engagement.repostedPostIds,
+                    bookmarkedPostIds = engagement.bookmarkedPostIds,
+                    followingUserIds = if (engagement.followingUserIds.isNotEmpty()) engagement.followingUserIds else state.followingUserIds,
+                    blockedUsers = engagement.blockedUsers,
+                    reports = engagement.reports,
+                    authPrompt = AuthPromptState(isVisible = false),
+                    snackbarMessage = "Welcome to Flex, ${profile.displayName}"
+                )
+            }
+            if (ServiceConfig.isSupabaseConfigured) {
+                remote.upsertProfile(profile)
+                syncFromRemote()
+            } else {
+                persistAllToCache()
+            }
+        }
+    }
+
+    private fun applyUserUpdate(updated: UserProfile) {
+        cachedProfilesMap[updated.id] = updated
         _uiState.update { state ->
             state.copy(
-                currentUser = profile,
-                profiles = if (state.profiles.any { it.id == userId }) state.profiles else listOf(profile) + state.profiles,
-                authPrompt = AuthPromptState(isVisible = false),
-                snackbarMessage = "Welcome to Flex, $displayName"
+                currentUser = updated,
+                profiles = if (state.profiles.any { it.id == updated.id }) {
+                    state.profiles.map { if (it.id == updated.id) updated else it }
+                } else listOf(updated) + state.profiles,
+                posts = state.posts.map {
+                    if (it.authorId == updated.id) {
+                        it.copy(
+                            authorName = updated.displayName,
+                            authorHandle = updated.handle,
+                            authorAvatarUriString = updated.avatarUriString,
+                            authorVerified = updated.isVerified
+                        )
+                    } else it
+                }
             )
         }
+        persistAllToCache()
     }
 
     private fun setAuthLoading(loading: Boolean) {
@@ -406,7 +1060,110 @@ class FlexViewModel(application: Application) : AndroidViewModel(application) {
     // -------------------------------------------------------------------------
 
     fun selectFeedTab(tab: FeedTab) {
-        _uiState.update { it.copy(selectedFeedTab = tab) }
+        _uiState.update {
+            it.copy(
+                selectedFeedTab = tab,
+                selectedCustomTabId = if (tab == FeedTab.FOR_YOU) "tab_for_you" else "tab_following",
+                selectedTopicFilter = "All"
+            )
+        }
+    }
+
+    fun selectCustomTab(tab: CustomFeedTab) {
+        _uiState.update {
+            when (tab.id) {
+                "tab_for_you" -> it.copy(
+                    selectedCustomTabId = tab.id,
+                    selectedFeedTab = FeedTab.FOR_YOU,
+                    selectedTopicFilter = "All"
+                )
+                "tab_following" -> it.copy(
+                    selectedCustomTabId = tab.id,
+                    selectedFeedTab = FeedTab.FOLLOWING,
+                    selectedTopicFilter = "All"
+                )
+                else -> it.copy(
+                    selectedCustomTabId = tab.id,
+                    selectedFeedTab = FeedTab.FOR_YOU,
+                    selectedTopicFilter = tab.topicFilter ?: tab.label
+                )
+            }
+        }
+    }
+
+    fun addCustomFeedTab(rawLabel: String) {
+        val clean = rawLabel.trim().removePrefix("#")
+        if (clean.length < 2) return
+        val id = "tab_${clean.lowercase().replace(Regex("[^a-z0-9]"), "_")}"
+        if (_uiState.value.customFeedTabs.any { it.id == id }) {
+            showSnackbar("$clean feed tab is already pinned.")
+            return
+        }
+        val newTab = CustomFeedTab(
+            id = id,
+            label = clean.replaceFirstChar { it.uppercase() },
+            topicFilter = clean,
+            isBuiltIn = false,
+            isSparkle = true
+        )
+        _uiState.update {
+            it.copy(
+                customFeedTabs = it.customFeedTabs + newTab,
+                selectedCustomTabId = newTab.id,
+                selectedFeedTab = FeedTab.FOR_YOU,
+                selectedTopicFilter = newTab.label,
+                snackbarMessage = "Added ${newTab.label} feed tab"
+            )
+        }
+    }
+
+    fun refreshFeed() {
+        viewModelScope.launch {
+            _uiState.update { it.copy(isRefreshing = true) }
+            if (ServiceConfig.isSupabaseConfigured) {
+                syncFromRemote()
+            } else {
+                kotlinx.coroutines.delay(350L)
+            }
+            _uiState.update {
+                it.copy(
+                    isRefreshing = false,
+                    snackbarMessage = "Timeline refreshed"
+                )
+            }
+        }
+    }
+
+    fun sendDirectMessage(conversationId: String, text: String) {
+        if (!requireAuth("Sign in to send direct messages on Flex.")) return
+        val clean = text.trim()
+        if (clean.isEmpty()) return
+        val msg = DirectMessage(
+            id = "dm_${UUID.randomUUID().toString().take(8)}",
+            senderId = _uiState.value.currentUser?.id ?: "me",
+            text = clean,
+            timestampLabel = "now",
+            isFromMe = true
+        )
+        _uiState.update { state ->
+            state.copy(
+                conversations = state.conversations.map { convo ->
+                    if (convo.id == conversationId) {
+                        convo.copy(messages = convo.messages + msg, unreadCount = 0)
+                    } else convo
+                }
+            )
+        }
+    }
+
+    fun markConversationRead(conversationId: String) {
+        _uiState.update { state ->
+            state.copy(
+                conversations = state.conversations.map { convo ->
+                    if (convo.id == conversationId) convo.copy(unreadCount = 0) else convo
+                }
+            )
+        }
     }
 
     fun selectTopicFilter(topic: String) {
@@ -418,8 +1175,7 @@ class FlexViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     /**
-     * Strict rule requested by user:
-     * Every account can like a post AT MOST ONCE (even on their own post).
+     * Strict rule: every account can like a post AT MOST ONCE (including their own post).
      * Tapping again toggles your single like off (0 <-> 1).
      */
     fun toggleLike(post: FlexPost) {
@@ -428,18 +1184,11 @@ class FlexViewModel(application: Application) : AndroidViewModel(application) {
         val nextLiked = !currentlyLiked
         _uiState.update { state ->
             val updatedLikes = if (nextLiked) state.likedPostIds + post.id else state.likedPostIds - post.id
-            val updatedActivity = if (nextLiked && post.authorId != state.currentUser?.id) {
-                state.activityItems
-            } else {
-                state.activityItems
-            }
-            state.copy(
-                likedPostIds = updatedLikes,
-                activityItems = updatedActivity
-            )
+            state.copy(likedPostIds = updatedLikes)
         }
+        persistAllToCache()
         viewModelScope.launch {
-            if (ServiceConfig.isSupabaseConfigured) {
+            if (ServiceConfig.isSupabaseConfigured && isUuid(post.id)) {
                 remote.toggleLike(post.id, nextLiked)
             }
         }
@@ -455,6 +1204,12 @@ class FlexViewModel(application: Application) : AndroidViewModel(application) {
                 snackbarMessage = if (next) "Reposted to your profile" else "Repost removed"
             )
         }
+        persistAllToCache()
+        viewModelScope.launch {
+            if (ServiceConfig.isSupabaseConfigured && isUuid(post.id)) {
+                remote.toggleRepost(post.id, next)
+            }
+        }
     }
 
     fun toggleBookmark(post: FlexPost) {
@@ -466,6 +1221,12 @@ class FlexViewModel(application: Application) : AndroidViewModel(application) {
                 bookmarkedPostIds = updated,
                 snackbarMessage = if (next) "Saved to bookmarks" else "Removed from bookmarks"
             )
+        }
+        persistAllToCache()
+        viewModelScope.launch {
+            if (ServiceConfig.isSupabaseConfigured && isUuid(post.id)) {
+                remote.toggleBookmark(post.id, next)
+            }
         }
     }
 
@@ -484,12 +1245,11 @@ class FlexViewModel(application: Application) : AndroidViewModel(application) {
                             userVotedIndex = optionIndex
                         )
                     )
-                } else {
-                    post
-                }
+                } else post
             }
             state.copy(posts = updatedPosts)
         }
+        persistAllToCache()
     }
 
     fun publishThread(
@@ -533,6 +1293,7 @@ class FlexViewModel(application: Application) : AndroidViewModel(application) {
                 authorName = user.displayName,
                 authorHandle = user.handle,
                 authorAvatarRes = user.avatarRes,
+                authorAvatarUriString = user.avatarUriString,
                 authorInitials = user.avatarInitials,
                 authorColorIndex = user.avatarColorIndex,
                 authorVerified = user.isVerified,
@@ -557,9 +1318,44 @@ class FlexViewModel(application: Application) : AndroidViewModel(application) {
                 snackbarMessage = if (cleanParts.size > 1) "Thread (${cleanParts.size} parts) posted!" else "Posted to Flex!"
             )
         }
+        persistAllToCache()
+
         viewModelScope.launch {
             if (ServiceConfig.isSupabaseConfigured) {
-                newPosts.forEach { p -> remote.insertPost(p.content, p.topic, p.parentPostId) }
+                remote.upsertProfile(user)
+                var uploadedMediaUrl: String? = null
+                if (mediaUri != null) {
+                    val saved = copyPickedImageToInternal(mediaUri, prefix = "post", maxDimension = 1280)
+                    if (saved != null) {
+                        val bytes = runCatching { File(saved.path).readBytes() }.getOrNull()
+                        if (bytes != null) {
+                            uploadedMediaUrl = remote.uploadProfileImage("post-media", bytes, saved.contentType).getOrNull()
+                        }
+                    }
+                }
+                var serverRootId: String? = null
+                newPosts.forEachIndexed { idx, p ->
+                    val parentForDb = if (idx == 0) null else serverRootId
+                    val mediaForDb = if (idx == 0) uploadedMediaUrl else null
+                    val createdId = remote.insertPost(p.content, p.topic, parentForDb, mediaForDb).getOrNull()
+                    if (idx == 0) serverRootId = createdId
+                    if (!createdId.isNullOrBlank()) {
+                        _uiState.update { state ->
+                            state.copy(
+                                posts = state.posts.map { existing ->
+                                    if (existing.id == p.id) {
+                                        existing.copy(
+                                            id = createdId,
+                                            parentPostId = parentForDb,
+                                            mediaUriString = mediaForDb ?: existing.mediaUriString
+                                        )
+                                    } else existing
+                                }
+                            )
+                        }
+                    }
+                }
+                persistAllToCache()
             }
         }
         return true
@@ -572,12 +1368,14 @@ class FlexViewModel(application: Application) : AndroidViewModel(application) {
         }
         val clean = replyText.trim()
         if (clean.isEmpty()) return
+        val localReplyId = "r_${UUID.randomUUID().toString().take(8)}"
         val reply = FlexPost(
-            id = "r_${UUID.randomUUID().toString().take(8)}",
+            id = localReplyId,
             authorId = user.id,
             authorName = user.displayName,
             authorHandle = user.handle,
             authorAvatarRes = user.avatarRes,
+            authorAvatarUriString = user.avatarUriString,
             authorInitials = user.avatarInitials,
             authorColorIndex = user.avatarColorIndex,
             authorVerified = user.isVerified,
@@ -607,9 +1405,18 @@ class FlexViewModel(application: Application) : AndroidViewModel(application) {
                 snackbarMessage = "Reply posted"
             )
         }
+        persistAllToCache()
         viewModelScope.launch {
-            if (ServiceConfig.isSupabaseConfigured) {
-                remote.insertPost(clean, parentPost.topic, parentPost.id)
+            if (ServiceConfig.isSupabaseConfigured && isUuid(parentPost.id)) {
+                val createdId = remote.insertPost(clean, parentPost.topic, parentPost.id).getOrNull()
+                if (!createdId.isNullOrBlank()) {
+                    _uiState.update { state ->
+                        state.copy(
+                            posts = state.posts.map { p -> if (p.id == localReplyId) p.copy(id = createdId) else p }
+                        )
+                    }
+                    persistAllToCache()
+                }
             }
         }
     }
@@ -621,6 +1428,12 @@ class FlexViewModel(application: Application) : AndroidViewModel(application) {
                 posts = state.posts.filterNot { it.id == post.id || it.parentPostId == post.id },
                 snackbarMessage = "Post deleted"
             )
+        }
+        persistAllToCache()
+        viewModelScope.launch {
+            if (ServiceConfig.isSupabaseConfigured && isUuid(post.id)) {
+                remote.deletePost(post.id)
+            }
         }
     }
 
@@ -653,29 +1466,30 @@ class FlexViewModel(application: Application) : AndroidViewModel(application) {
     fun toggleFollow(targetUserId: String) {
         if (!requireAuth("Sign in to follow creators.")) return
         if (targetUserId == _uiState.value.currentUser?.id) return
+        val nowFollowing = targetUserId !in _uiState.value.followingUserIds
         _uiState.update { state ->
-            val already = targetUserId in state.followingUserIds
-            val next = if (already) state.followingUserIds - targetUserId else state.followingUserIds + targetUserId
+            val next = if (nowFollowing) state.followingUserIds + targetUserId else state.followingUserIds - targetUserId
             state.copy(
                 followingUserIds = next,
                 currentUser = state.currentUser?.copy(followingCount = next.size),
-                snackbarMessage = if (already) "Unfollowed account" else "Following account"
+                snackbarMessage = if (nowFollowing) "Following account" else "Unfollowed account"
             )
+        }
+        persistAllToCache()
+        viewModelScope.launch {
+            if (ServiceConfig.isSupabaseConfigured && isUuid(targetUserId)) {
+                remote.toggleFollow(targetUserId, nowFollowing)
+            }
         }
     }
 
-    /**
-     * Strict rule requested by user:
-     * A user can be blocked only ONCE (duplicate blocks prevented).
-     */
     fun blockUser(userId: String, handle: String, displayName: String, reason: String? = null) {
         if (!requireAuth("Sign in to manage your block list.")) return
         if (userId == _uiState.value.currentUser?.id) {
             showSnackbar("You cannot block your own account.")
             return
         }
-        val alreadyBlocked = _uiState.value.blockedUsers.any { it.userId == userId }
-        if (alreadyBlocked) {
+        if (_uiState.value.blockedUsers.any { it.userId == userId }) {
             showSnackbar("@$handle is already in your block list.")
             return
         }
@@ -693,8 +1507,9 @@ class FlexViewModel(application: Application) : AndroidViewModel(application) {
                 snackbarMessage = "Blocked @$handle. Their posts are now hidden."
             )
         }
+        persistAllToCache()
         viewModelScope.launch {
-            if (ServiceConfig.isSupabaseConfigured) {
+            if (ServiceConfig.isSupabaseConfigured && isUuid(userId)) {
                 remote.upsertBlock(userId, reason)
             }
         }
@@ -707,6 +1522,12 @@ class FlexViewModel(application: Application) : AndroidViewModel(application) {
                 blockedUsers = state.blockedUsers.filterNot { it.userId == userId },
                 snackbarMessage = "Unblocked @${removed.handle}"
             )
+        }
+        persistAllToCache()
+        viewModelScope.launch {
+            if (ServiceConfig.isSupabaseConfigured && isUuid(userId)) {
+                remote.deleteBlock(userId)
+            }
         }
     }
 
@@ -721,8 +1542,7 @@ class FlexViewModel(application: Application) : AndroidViewModel(application) {
 
     fun submitReport(post: FlexPost, reason: ReportReason, details: String) {
         if (!requireAuth("Sign in to submit a report.")) return
-        val duplicate = _uiState.value.reports.any { it.targetPostId == post.id }
-        if (duplicate) {
+        if (_uiState.value.reports.any { it.targetPostId == post.id }) {
             _uiState.update {
                 it.copy(
                     reportTargetPost = null,
@@ -749,33 +1569,28 @@ class FlexViewModel(application: Application) : AndroidViewModel(application) {
                 snackbarMessage = "Report received for @${post.authorHandle}. View it in Settings → My reports."
             )
         }
+        persistAllToCache()
         viewModelScope.launch {
-            if (ServiceConfig.isSupabaseConfigured) {
-                remote.insertReport(post.authorId, post.id, reason.label, details.trim())
+            if (ServiceConfig.isSupabaseConfigured && isUuid(post.authorId)) {
+                remote.insertReport(post.authorId, post.id.takeIf(::isUuid), reason.label, details.trim())
             }
         }
     }
 
     // -------------------------------------------------------------------------
-    // Settings, Privacy, Appearance & Mailchimp
+    // Settings, Privacy, Appearance & Email Updates
     // -------------------------------------------------------------------------
 
     fun setAppearanceMode(mode: AppearanceMode) {
-        viewModelScope.launch {
-            prefsStore.setAppearanceMode(mode)
-        }
+        viewModelScope.launch { prefsStore.setAppearanceMode(mode) }
     }
 
     fun setCompactDensity(enabled: Boolean) {
-        viewModelScope.launch {
-            prefsStore.setCompactDensity(enabled)
-        }
+        viewModelScope.launch { prefsStore.setCompactDensity(enabled) }
     }
 
     fun setAutoPlayMedia(enabled: Boolean) {
-        viewModelScope.launch {
-            prefsStore.setAutoPlayMedia(enabled)
-        }
+        viewModelScope.launch { prefsStore.setAutoPlayMedia(enabled) }
     }
 
     fun setMailchimpOptIn(enabled: Boolean) {
@@ -783,10 +1598,10 @@ class FlexViewModel(application: Application) : AndroidViewModel(application) {
             prefsStore.setMailchimpOptedIn(enabled)
             val user = _uiState.value.currentUser
             if (user?.email != null && ServiceConfig.isMailchimpConfigured) {
-                remote.syncMailchimpPreference(user.email, user.displayName, enabled)
+                remote.syncEmailUpdatesPreference(user.email, user.displayName, enabled)
             }
             showSnackbar(
-                if (enabled) "Subscribed to Flex email updates (Mailchimp)"
+                if (enabled) "Subscribed to Flex email updates"
                 else "Unsubscribed from Flex email updates"
             )
         }
@@ -812,21 +1627,293 @@ class FlexViewModel(application: Application) : AndroidViewModel(application) {
         updatePrivacy { it.copy(isPrivateProfile = enabled) }
     }
 
-    fun updateProfileDetails(displayName: String, bio: String, website: String) {
+    /**
+     * Updates a single profile field from its dedicated EditProfileFieldScreen page.
+     * Returns a validation error message if invalid, or null if saved.
+     */
+    fun updateProfileField(field: EditProfileField, value: String): String? {
+        val current = _uiState.value.currentUser ?: return "Please sign in first."
+        val updated = when (field) {
+            EditProfileField.NAME -> {
+                val clean = value.trim()
+                if (clean.length < 2) return "Name must be at least 2 characters."
+                val initials = clean.split(" ")
+                    .mapNotNull { it.firstOrNull()?.uppercaseChar() }
+                    .take(2)
+                    .joinToString("")
+                    .ifBlank { current.avatarInitials }
+                current.copy(displayName = clean, avatarInitials = initials)
+            }
+            EditProfileField.USERNAME -> {
+                val clean = value.trim().removePrefix("@").lowercase().replace(Regex("[^a-z0-9_]"), "")
+                if (clean.length < 3) return "Username must be at least 3 letters, numbers, or underscores."
+                current.copy(handle = clean)
+            }
+            EditProfileField.BIO -> {
+                val clean = value.trim()
+                if (countWords(clean) > MAX_BIO_WORDS) {
+                    return "Bio cannot exceed $MAX_BIO_WORDS words."
+                }
+                current.copy(bio = clean)
+            }
+            EditProfileField.EMAIL -> {
+                val clean = value.trim()
+                if (clean.isNotBlank() && !Patterns.EMAIL_ADDRESS.matcher(clean).matches()) {
+                    return "Please enter a valid email address."
+                }
+                current.copy(email = clean.ifBlank { null })
+            }
+            EditProfileField.WEBSITE -> {
+                current.copy(website = value.trim().ifBlank { null })
+            }
+        }
+        applyUserUpdate(updated)
+        showSnackbar("${field.title} updated")
+
+        viewModelScope.launch {
+            if (ServiceConfig.isSupabaseConfigured) {
+                remote.upsertProfile(updated)
+                if (field == EditProfileField.EMAIL && updated.email != current.email) {
+                    remote.updateAccountContact(email = updated.email, phoneE164 = null)
+                }
+            }
+        }
+        return null
+    }
+
+    fun updateProfileDetails(
+        displayName: String,
+        handle: String,
+        bio: String,
+        website: String,
+        email: String,
+        phone: String
+    ) {
         val current = _uiState.value.currentUser ?: return
         val cleanName = displayName.trim().ifBlank { current.displayName }
-        _uiState.update { state ->
-            val updatedUser = current.copy(
-                displayName = cleanName,
-                bio = bio.trim(),
-                website = website.trim().ifBlank { null }
-            )
-            state.copy(
-                currentUser = updatedUser,
-                profiles = state.profiles.map { if (it.id == current.id) updatedUser else it },
-                posts = state.posts.map { if (it.authorId == current.id) it.copy(authorName = cleanName) else it },
-                snackbarMessage = "Profile updated"
-            )
+        val cleanHandle = handle.trim().removePrefix("@").lowercase().replace(Regex("[^a-z0-9_]"), "")
+            .ifBlank { current.handle }
+        val cleanBio = bio.trim()
+        if (countWords(cleanBio) > MAX_BIO_WORDS) {
+            showSnackbar("Bio cannot exceed $MAX_BIO_WORDS words.")
+            return
+        }
+        val cleanEmail = email.trim().ifBlank { null }
+        val cleanPhoneRaw = phone.trim().replace(" ", "").replace("-", "")
+        val cleanPhone = if (cleanPhoneRaw.isBlank()) null
+        else if (cleanPhoneRaw.startsWith("+")) cleanPhoneRaw else "+$cleanPhoneRaw"
+
+        if (cleanEmail != null && !Patterns.EMAIL_ADDRESS.matcher(cleanEmail).matches()) {
+            showSnackbar("Please enter a valid email address.")
+            return
+        }
+        if (cleanPhone != null && !Regex("^\\+[1-9]\\d{7,14}$").matches(cleanPhone)) {
+            showSnackbar("Enter phone number with country code (e.g. +14155550123).")
+            return
+        }
+
+        val phoneChanged = cleanPhone != current.phoneE164
+        val updatedUser = current.copy(
+            displayName = cleanName,
+            handle = cleanHandle,
+            bio = cleanBio,
+            website = website.trim().ifBlank { null },
+            email = cleanEmail,
+            phoneE164 = cleanPhone,
+            phoneVerified = if (phoneChanged) false else current.phoneVerified
+        )
+        applyUserUpdate(updatedUser)
+        showSnackbar("Profile updated")
+        viewModelScope.launch {
+            if (ServiceConfig.isSupabaseConfigured) {
+                remote.upsertProfile(updatedUser)
+                if (cleanEmail != current.email || phoneChanged) {
+                    remote.updateAccountContact(
+                        email = if (cleanEmail != current.email) cleanEmail else null,
+                        phoneE164 = if (phoneChanged) cleanPhone else null
+                    )
+                }
+            }
+        }
+    }
+
+    private data class SavedMediaFile(val path: String, val contentType: String)
+
+    fun updateProfileAvatar(uri: Uri?) {
+        val current = _uiState.value.currentUser ?: return
+        viewModelScope.launch {
+            if (uri == null) {
+                prefsStore.setProfileAvatarUri(null)
+                savedAvatarUri = null
+                val updated = current.copy(avatarUriString = null)
+                applyUserUpdate(updated)
+                showSnackbar("Profile picture removed")
+                if (ServiceConfig.isSupabaseConfigured) remote.upsertProfile(updated)
+                return@launch
+            }
+            val saved = copyPickedImageToInternal(uri, prefix = "avatar", maxDimension = 640)
+            if (saved == null) {
+                showSnackbar("Could not open that photo. Please try another image.")
+                return@launch
+            }
+            val fileUri = Uri.fromFile(File(saved.path)).toString()
+            prefsStore.setProfileAvatarUri(fileUri)
+            savedAvatarUri = fileUri
+            val localUpdated = current.copy(avatarUriString = fileUri)
+            applyUserUpdate(localUpdated)
+            showSnackbar("Profile picture updated")
+
+            if (ServiceConfig.isSupabaseConfigured) {
+                val bytes = withContext(Dispatchers.IO) { runCatching { File(saved.path).readBytes() }.getOrNull() }
+                if (bytes != null) {
+                    remote.uploadProfileImage("avatars", bytes, saved.contentType).onSuccess { remoteUrl ->
+                        val remoteUpdated = (_uiState.value.currentUser ?: localUpdated).copy(avatarUriString = remoteUrl)
+                        applyUserUpdate(remoteUpdated)
+                        remote.upsertProfile(remoteUpdated)
+                    }
+                }
+            }
+        }
+    }
+
+    fun updateProfileBanner(uri: Uri?) {
+        val current = _uiState.value.currentUser ?: return
+        viewModelScope.launch {
+            if (uri == null) {
+                prefsStore.setProfileBannerUri(null)
+                savedBannerUri = null
+                val updated = current.copy(bannerUriString = null)
+                applyUserUpdate(updated)
+                showSnackbar("Profile background removed")
+                if (ServiceConfig.isSupabaseConfigured) remote.upsertProfile(updated)
+                return@launch
+            }
+            val saved = copyPickedImageToInternal(uri, prefix = "banner", maxDimension = 1440)
+            if (saved == null) {
+                showSnackbar("Could not open that photo. Please try another image.")
+                return@launch
+            }
+            val fileUri = Uri.fromFile(File(saved.path)).toString()
+            prefsStore.setProfileBannerUri(fileUri)
+            savedBannerUri = fileUri
+            val localUpdated = current.copy(bannerUriString = fileUri)
+            applyUserUpdate(localUpdated)
+            showSnackbar("Profile background updated")
+
+            if (ServiceConfig.isSupabaseConfigured) {
+                val bytes = withContext(Dispatchers.IO) { runCatching { File(saved.path).readBytes() }.getOrNull() }
+                if (bytes != null) {
+                    remote.uploadProfileImage("banners", bytes, saved.contentType).onSuccess { remoteUrl ->
+                        val remoteUpdated = (_uiState.value.currentUser ?: localUpdated).copy(bannerUriString = remoteUrl)
+                        applyUserUpdate(remoteUpdated)
+                        remote.upsertProfile(remoteUpdated)
+                    }
+                }
+            }
+        }
+    }
+
+    /**
+     * Multi-stage image copy/decode pipeline for Android Photo Picker URIs:
+     * 1) ImageDecoder on API 28+ (handles HEIC, HEIF, WebP, EXIF rotation, cloud URIs)
+     * 2) BitmapFactory with safe downsampling
+     * 3) Raw stream byte copy fallback so unusual gallery formats never fail
+     */
+    private suspend fun copyPickedImageToInternal(
+        uri: Uri,
+        prefix: String,
+        maxDimension: Int
+    ): SavedMediaFile? = withContext(Dispatchers.IO) {
+        val context = getApplication<Application>()
+        val resolver = context.contentResolver
+        val dir = File(context.filesDir, "profile_media").apply { mkdirs() }
+        dir.listFiles { f -> f.name.startsWith("${prefix}_") }?.forEach { it.delete() }
+
+        // Stage 1: ImageDecoder (API 28+)
+        val bitmap: Bitmap? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            runCatching {
+                val source = ImageDecoder.createSource(resolver, uri)
+                ImageDecoder.decodeBitmap(source) { decoder, info, _ ->
+                    decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
+                    val w = info.size.width
+                    val h = info.size.height
+                    val longest = maxOf(w, h)
+                    if (longest > maxDimension && longest > 0) {
+                        val ratio = maxDimension.toFloat() / longest.toFloat()
+                        decoder.setTargetSize(
+                            (w * ratio).toInt().coerceAtLeast(1),
+                            (h * ratio).toInt().coerceAtLeast(1)
+                        )
+                    }
+                }
+            }.getOrNull()
+        } else null
+
+        // Stage 2: BitmapFactory fallback
+        val decoded = bitmap ?: runCatching {
+            val bytes = resolver.openInputStream(uri)?.use { it.readBytes() } ?: return@runCatching null
+            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+            var sample = 1
+            val longest = maxOf(bounds.outWidth, bounds.outHeight)
+            if (longest > 0) {
+                while (longest / sample > maxDimension * 2) sample *= 2
+            }
+            val raw = BitmapFactory.decodeByteArray(
+                bytes,
+                0,
+                bytes.size,
+                BitmapFactory.Options().apply { inSampleSize = sample }
+            ) ?: return@runCatching null
+            if (maxOf(raw.width, raw.height) > maxDimension) {
+                val ratio = maxDimension.toFloat() / maxOf(raw.width, raw.height).toFloat()
+                Bitmap.createScaledBitmap(
+                    raw,
+                    (raw.width * ratio).toInt().coerceAtLeast(1),
+                    (raw.height * ratio).toInt().coerceAtLeast(1),
+                    true
+                ).also { if (it !== raw) raw.recycle() }
+            } else raw
+        }.getOrNull()
+
+        if (decoded != null) {
+            return@withContext runCatching {
+                val dest = File(dir, "${prefix}_${System.currentTimeMillis()}.jpg")
+                val outBytes = ByteArrayOutputStream().use { bos ->
+                    decoded.compress(Bitmap.CompressFormat.JPEG, 86, bos)
+                    bos.toByteArray()
+                }
+                decoded.recycle()
+                FileOutputStream(dest).use { it.write(outBytes) }
+                SavedMediaFile(dest.absolutePath, "image/jpeg")
+            }.getOrNull()
+        }
+
+        // Stage 3: Raw copy fallback for unusual URIs/codecs
+        runCatching {
+            val rawMime = resolver.getType(uri).orEmpty()
+            val (ext, contentType) = when {
+                rawMime.contains("png") -> "png" to "image/png"
+                rawMime.contains("webp") -> "webp" to "image/webp"
+                else -> "jpg" to "image/jpeg"
+            }
+            val dest = File(dir, "${prefix}_${System.currentTimeMillis()}.$ext")
+            resolver.openInputStream(uri)?.use { input ->
+                FileOutputStream(dest).use { output -> input.copyTo(output) }
+            } ?: return@runCatching null
+            if (dest.length() == 0L) null else SavedMediaFile(dest.absolutePath, contentType)
+        }.getOrNull()
+    }
+
+    fun removeVerificationStatus() {
+        val current = _uiState.value.currentUser ?: return
+        val updatedUser = current.copy(isVerified = false, phoneVerified = false)
+        applyUserUpdate(updatedUser)
+        showSnackbar("Verification status removed")
+        viewModelScope.launch {
+            if (ServiceConfig.isSupabaseConfigured) {
+                remote.upsertProfile(updatedUser)
+            }
         }
     }
 
@@ -849,23 +1936,25 @@ class FlexViewModel(application: Application) : AndroidViewModel(application) {
         val updated = transform(base)
         viewModelScope.launch {
             prefsStore.updatePrivacy(updated)
-            _uiState.update { state ->
-                val user = state.currentUser
-                state.copy(
-                    currentUser = user?.copy(privacy = updated),
-                    posts = if (user != null) {
-                        state.posts.map { post ->
+            val user = _uiState.value.currentUser
+            if (user != null) {
+                val updatedUser = user.copy(privacy = updated)
+                applyUserUpdate(updatedUser)
+                _uiState.update { state ->
+                    state.copy(
+                        posts = state.posts.map { post ->
                             if (post.authorId == user.id) {
                                 post.copy(authorLikesVisibility = updated.likesVisibility)
-                            } else {
-                                post
-                            }
-                        }
-                    } else {
-                        state.posts
-                    },
-                    snackbarMessage = "Privacy preference saved"
-                )
+                            } else post
+                        },
+                        snackbarMessage = "Privacy preference saved"
+                    )
+                }
+                if (ServiceConfig.isSupabaseConfigured) {
+                    remote.upsertProfile(updatedUser)
+                }
+            } else {
+                showSnackbar("Privacy preference saved")
             }
         }
     }

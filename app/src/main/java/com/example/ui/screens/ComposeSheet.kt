@@ -153,7 +153,8 @@ fun ComposeThreadSheet(
                         avatarRes = currentUser.avatarRes,
                         initials = currentUser.avatarInitials,
                         colorIndex = currentUser.avatarColorIndex,
-                        size = 38.dp
+                        size = 38.dp,
+                        avatarUriString = currentUser.avatarUriString
                     )
                     Spacer(modifier = Modifier.width(10.dp))
                     Column(modifier = Modifier.weight(1f)) {

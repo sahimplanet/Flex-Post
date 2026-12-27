@@ -41,7 +41,7 @@ import com.example.ui.theme.SpaceGroteskFamily
  * Per project versioning rule, increment by 00.96 on every pushed change (e.g., v. 00.00 -> v. 00.96).
  */
 object AppVersion {
-    const val CURRENT = "v. 00.00"
+    const val CURRENT = "v. 04.80"
 }
 
 @Composable
@@ -106,9 +106,20 @@ fun FlexAvatar(
     initials: String,
     colorIndex: Int,
     size: Dp = 42.dp,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    avatarUriString: String? = null
 ) {
-    if (avatarRes != null) {
+    if (!avatarUriString.isNullOrBlank()) {
+        AsyncImage(
+            model = avatarUriString,
+            contentDescription = stringResource(R.string.cd_author_avatar),
+            contentScale = ContentScale.Crop,
+            modifier = modifier
+                .size(size)
+                .clip(CircleShape)
+                .background(MaterialTheme.colorScheme.surfaceVariant)
+        )
+    } else if (avatarRes != null) {
         val previewPainter = if (LocalInspectionMode.current) painterResource(avatarRes) else null
         AsyncImage(
             model = avatarRes,
@@ -161,24 +172,4 @@ fun HairlineDivider(modifier: Modifier = Modifier) {
     )
 }
 
-@Composable
-fun SupabaseStatusBanner(
-    onConfigureInfoClick: () -> Unit,
-    modifier: Modifier = Modifier
-) {
-    Surface(
-        onClick = onConfigureInfoClick,
-        modifier = modifier
-            .fillMaxWidth()
-            .padding(horizontal = 16.dp, vertical = 6.dp),
-        shape = MaterialTheme.shapes.medium,
-        color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.65f)
-    ) {
-        Text(
-            text = stringResource(R.string.supabase_pending_notice),
-            style = MaterialTheme.typography.labelMedium,
-            color = MaterialTheme.colorScheme.onPrimaryContainer,
-            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
-        )
-    }
-}
+

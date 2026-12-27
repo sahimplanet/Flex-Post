@@ -119,7 +119,8 @@ fun FlexPostCard(
                     avatarRes = post.authorAvatarRes,
                     initials = post.authorInitials,
                     colorIndex = post.authorColorIndex,
-                    size = 40.dp
+                    size = 40.dp,
+                    avatarUriString = post.authorAvatarUriString
                 )
                 if (showThreadConnectorBelow) {
                     Spacer(modifier = Modifier.height(6.dp))

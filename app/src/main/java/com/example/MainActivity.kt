@@ -14,26 +14,24 @@ import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.FavoriteBorder
+import androidx.compose.material.icons.outlined.Group
+import androidx.compose.material.icons.outlined.Groups
 import androidx.compose.material.icons.outlined.Home
+import androidx.compose.material.icons.outlined.Inbox
 import androidx.compose.material.icons.outlined.PersonOutline
-import androidx.compose.material.icons.outlined.Search
-import androidx.compose.material.icons.outlined.Settings
-import androidx.compose.material.icons.rounded.Add
-import androidx.compose.material.icons.rounded.Favorite
+import androidx.compose.material.icons.rounded.Group
+import androidx.compose.material.icons.rounded.Groups
 import androidx.compose.material.icons.rounded.Home
+import androidx.compose.material.icons.rounded.Inbox
 import androidx.compose.material.icons.rounded.Person
-import androidx.compose.material.icons.rounded.Search
-import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
-import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.NavigationBarItemDefaults
 import androidx.compose.material3.NavigationRail
 import androidx.compose.material3.NavigationRailItem
 import androidx.compose.material3.Scaffold
@@ -50,65 +48,108 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.navigation.NavType
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
+import coil.Coil
+import coil.ImageLoader
+import coil.disk.DiskCache
+import coil.memory.MemoryCache
+import com.example.data.model.EditProfileField
+import com.example.data.model.FeedTab
 import com.example.ui.FlexViewModel
-import com.example.ui.screens.ActivityScreen
 import com.example.ui.screens.AuthSheet
 import com.example.ui.screens.BlockListScreen
 import com.example.ui.screens.ComposeThreadSheet
+import com.example.ui.screens.EditProfileFieldScreen
+import com.example.ui.screens.EditProfileScreen
 import com.example.ui.screens.ExploreScreen
 import com.example.ui.screens.FeedScreen
+import com.example.ui.screens.FriendsScreen
+import com.example.ui.screens.InboxScreen
+import com.example.ui.screens.LinkPhoneDialog
 import com.example.ui.screens.ProfileScreen
 import com.example.ui.screens.ReportSheet
 import com.example.ui.screens.ReportsHistoryScreen
 import com.example.ui.screens.SettingsScreen
 import com.example.ui.screens.ThreadDetailScreen
 import com.example.ui.theme.FlexTheme
+import java.io.File
 
-private const val ROUTE_FEED = "feed"
-private const val ROUTE_EXPLORE = "explore"
-private const val ROUTE_ACTIVITY = "activity"
+private const val ROUTE_FOR_YOU = "for_you"
+private const val ROUTE_FOLLOWING = "following"
+private const val ROUTE_FRIENDS = "friends"
+private const val ROUTE_INBOX = "inbox"
 private const val ROUTE_PROFILE = "profile"
+private const val ROUTE_EXPLORE = "explore"
 private const val ROUTE_SETTINGS = "settings"
+private const val ROUTE_EDIT_PROFILE = "edit_profile"
+private const val ROUTE_EDIT_PROFILE_FIELD = "edit_profile_field/{field}"
 private const val ROUTE_BLOCK_LIST = "block_list"
 private const val ROUTE_REPORTS = "reports"
 private const val ROUTE_THREAD = "thread/{postId}"
 
 private data class FlexNavDestination(
     val route: String,
-    val labelRes: Int,
+    val label: String,
     val selectedIcon: ImageVector,
     val unselectedIcon: ImageVector
 )
 
+// Exact 5-tab bottom navigation matching the user's Flex screenshot:
+// For You | Following | Friends | Inbox | Profile
 private val topLevelDestinations = listOf(
-    FlexNavDestination(ROUTE_FEED, R.string.tab_feed, Icons.Rounded.Home, Icons.Outlined.Home),
-    FlexNavDestination(ROUTE_EXPLORE, R.string.tab_explore, Icons.Rounded.Search, Icons.Outlined.Search),
-    FlexNavDestination(ROUTE_ACTIVITY, R.string.tab_activity, Icons.Rounded.Favorite, Icons.Outlined.FavoriteBorder),
-    FlexNavDestination(ROUTE_PROFILE, R.string.tab_profile, Icons.Rounded.Person, Icons.Outlined.PersonOutline),
-    FlexNavDestination(ROUTE_SETTINGS, R.string.tab_settings, Icons.Rounded.Settings, Icons.Outlined.Settings)
+    FlexNavDestination(ROUTE_FOR_YOU, "For You", Icons.Rounded.Home, Icons.Outlined.Home),
+    FlexNavDestination(ROUTE_FOLLOWING, "Following", Icons.Rounded.Groups, Icons.Outlined.Groups),
+    FlexNavDestination(ROUTE_FRIENDS, "Friends", Icons.Rounded.Group, Icons.Outlined.Group),
+    FlexNavDestination(ROUTE_INBOX, "Inbox", Icons.Rounded.Inbox, Icons.Outlined.Inbox),
+    FlexNavDestination(ROUTE_PROFILE, "Profile", Icons.Rounded.Person, Icons.Outlined.PersonOutline)
 )
 
 class MainActivity : ComponentActivity() {
+    private val flexViewModel: FlexViewModel by lazy {
+        ViewModelProvider(this)[FlexViewModel::class.java]
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        Coil.setImageLoader(
+            ImageLoader.Builder(applicationContext)
+                .memoryCache {
+                    MemoryCache.Builder(applicationContext)
+                        .maxSizePercent(0.25)
+                        .build()
+                }
+                .diskCache {
+                    DiskCache.Builder()
+                        .directory(File(applicationContext.cacheDir, "flex_image_cache"))
+                        .maxSizeBytes(60L * 1024 * 1024)
+                        .build()
+                }
+                .respectCacheHeaders(false)
+                .crossfade(true)
+                .build()
+        )
         enableEdgeToEdge()
+        intent?.data?.let { uri -> flexViewModel.handleOAuthCallback(uri) }
         setContent {
-            val viewModel: FlexViewModel = viewModel()
-            val state by viewModel.uiState.collectAsStateWithLifecycle()
+            val state by flexViewModel.uiState.collectAsStateWithLifecycle()
             FlexTheme(appearanceMode = state.preferences.appearanceMode) {
-                FlexAppRoot(viewModel = viewModel)
+                FlexAppRoot(viewModel = flexViewModel)
             }
         }
+    }
+
+    override fun onNewIntent(intent: android.content.Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        intent.data?.let { uri -> flexViewModel.handleOAuthCallback(uri) }
     }
 }
 
@@ -117,11 +158,13 @@ fun FlexAppRoot(viewModel: FlexViewModel) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val navController = rememberNavController()
     val backStackEntry by navController.currentBackStackEntryAsState()
-    val currentRoute = backStackEntry?.destination?.route ?: ROUTE_FEED
+    val currentRoute = backStackEntry?.destination?.route ?: ROUTE_FOR_YOU
     val snackbarHostState = remember { SnackbarHostState() }
     var showComposer by remember { mutableStateOf(false) }
 
-    val unreadCount = remember(state.activityItems) { state.activityItems.count { it.isUnread } }
+    val unreadInboxCount = remember(state.activityItems, state.conversations) {
+        state.activityItems.count { it.isUnread } + state.conversations.sumOf { it.unreadCount }
+    }
     val showChrome = currentRoute in topLevelDestinations.map { it.route }
 
     LaunchedEffect(state.snackbarMessage) {
@@ -137,8 +180,13 @@ fun FlexAppRoot(viewModel: FlexViewModel) {
     }
 
     fun navigateTopLevel(route: String) {
+        if (route == ROUTE_FOR_YOU) {
+            viewModel.selectFeedTab(FeedTab.FOR_YOU)
+        } else if (route == ROUTE_FOLLOWING) {
+            viewModel.selectFeedTab(FeedTab.FOLLOWING)
+        }
         navController.navigate(route) {
-            popUpTo(ROUTE_FEED) { saveState = true }
+            popUpTo(ROUTE_FOR_YOU) { saveState = true }
             launchSingleTop = true
             restoreState = true
         }
@@ -152,26 +200,6 @@ fun FlexAppRoot(viewModel: FlexViewModel) {
             containerColor = MaterialTheme.colorScheme.background,
             contentWindowInsets = WindowInsets.safeDrawing,
             snackbarHost = { SnackbarHost(hostState = snackbarHostState) },
-            floatingActionButton = {
-                if (currentRoute == ROUTE_FEED || currentRoute == ROUTE_PROFILE) {
-                    FloatingActionButton(
-                        onClick = {
-                            if (viewModel.requireAuth("Sign in or create an account to post on Flex.")) {
-                                showComposer = true
-                            }
-                        },
-                        shape = CircleShape,
-                        containerColor = MaterialTheme.colorScheme.primary,
-                        contentColor = MaterialTheme.colorScheme.onPrimary,
-                        modifier = Modifier.testTag("fab_compose")
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Add,
-                            contentDescription = stringResource(R.string.cd_compose_thread)
-                        )
-                    }
-                }
-            },
             bottomBar = {
                 if (!useRail && showChrome) {
                     NavigationBar(
@@ -184,22 +212,27 @@ fun FlexAppRoot(viewModel: FlexViewModel) {
                                 selected = selected,
                                 onClick = { navigateTopLevel(dest.route) },
                                 modifier = Modifier.testTag("nav_${dest.route}"),
+                                colors = NavigationBarItemDefaults.colors(
+                                    indicatorColor = MaterialTheme.colorScheme.primaryContainer,
+                                    selectedIconColor = MaterialTheme.colorScheme.primary,
+                                    selectedTextColor = MaterialTheme.colorScheme.onBackground
+                                ),
                                 icon = {
-                                    if (dest.route == ROUTE_ACTIVITY && unreadCount > 0) {
-                                        BadgedBox(badge = { Badge { Text(unreadCount.toString()) } }) {
+                                    if (dest.route == ROUTE_INBOX && unreadInboxCount > 0) {
+                                        BadgedBox(badge = { Badge { Text(unreadInboxCount.toString()) } }) {
                                             Icon(
                                                 imageVector = if (selected) dest.selectedIcon else dest.unselectedIcon,
-                                                contentDescription = stringResource(dest.labelRes)
+                                                contentDescription = dest.label
                                             )
                                         }
                                     } else {
                                         Icon(
                                             imageVector = if (selected) dest.selectedIcon else dest.unselectedIcon,
-                                            contentDescription = stringResource(dest.labelRes)
+                                            contentDescription = dest.label
                                         )
                                     }
                                 },
-                                label = { Text(stringResource(dest.labelRes)) }
+                                label = { Text(dest.label) }
                             )
                         }
                     }
@@ -222,21 +255,21 @@ fun FlexAppRoot(viewModel: FlexViewModel) {
                                 selected = selected,
                                 onClick = { navigateTopLevel(dest.route) },
                                 icon = {
-                                    if (dest.route == ROUTE_ACTIVITY && unreadCount > 0) {
-                                        BadgedBox(badge = { Badge { Text(unreadCount.toString()) } }) {
+                                    if (dest.route == ROUTE_INBOX && unreadInboxCount > 0) {
+                                        BadgedBox(badge = { Badge { Text(unreadInboxCount.toString()) } }) {
                                             Icon(
                                                 imageVector = if (selected) dest.selectedIcon else dest.unselectedIcon,
-                                                contentDescription = stringResource(dest.labelRes)
+                                                contentDescription = dest.label
                                             )
                                         }
                                     } else {
                                         Icon(
                                             imageVector = if (selected) dest.selectedIcon else dest.unselectedIcon,
-                                            contentDescription = stringResource(dest.labelRes)
+                                            contentDescription = dest.label
                                         )
                                     }
                                 },
-                                label = { Text(stringResource(dest.labelRes)) }
+                                label = { Text(dest.label) }
                             )
                         }
                     }
@@ -248,15 +281,20 @@ fun FlexAppRoot(viewModel: FlexViewModel) {
                 ) {
                     NavHost(
                         navController = navController,
-                        startDestination = ROUTE_FEED,
+                        startDestination = ROUTE_FOR_YOU,
                         modifier = Modifier.widthIn(max = 680.dp).fillMaxSize()
                     ) {
-                        composable(ROUTE_FEED) {
+                        composable(ROUTE_FOR_YOU) {
                             FeedScreen(
                                 state = state,
-                                onSelectTab = viewModel::selectFeedTab,
-                                onSelectTopic = viewModel::selectTopicFilter,
-                                onOpenSettings = { navigateTopLevel(ROUTE_SETTINGS) },
+                                onSelectCustomTab = viewModel::selectCustomTab,
+                                onRefresh = viewModel::refreshFeed,
+                                onComposeClick = {
+                                    if (viewModel.requireAuth("Sign in or create an account to post on Flex.")) {
+                                        showComposer = true
+                                    }
+                                },
+                                onSearchClick = { navController.navigate(ROUTE_EXPLORE) },
                                 onOpenAuth = { viewModel.openAuthSheet() },
                                 onOpenThread = { post -> navController.navigate("thread/${post.id}") },
                                 onLike = viewModel::toggleLike,
@@ -268,6 +306,62 @@ fun FlexAppRoot(viewModel: FlexViewModel) {
                                 onReport = viewModel::openReportSheet,
                                 onDelete = viewModel::deletePost,
                                 onPollVote = viewModel::voteInPoll
+                            )
+                        }
+
+                        composable(ROUTE_FOLLOWING) {
+                            FeedScreen(
+                                state = state.copy(
+                                    selectedFeedTab = FeedTab.FOLLOWING,
+                                    selectedCustomTabId = "tab_following"
+                                ),
+                                onSelectCustomTab = viewModel::selectCustomTab,
+                                onRefresh = viewModel::refreshFeed,
+                                onComposeClick = {
+                                    if (viewModel.requireAuth("Sign in or create an account to post on Flex.")) {
+                                        showComposer = true
+                                    }
+                                },
+                                onSearchClick = { navController.navigate(ROUTE_EXPLORE) },
+                                onOpenAuth = { viewModel.openAuthSheet() },
+                                onOpenThread = { post -> navController.navigate("thread/${post.id}") },
+                                onLike = viewModel::toggleLike,
+                                onRepost = viewModel::toggleRepost,
+                                onQuote = viewModel::openQuoteComposer,
+                                onShare = viewModel::sharePost,
+                                onBookmark = viewModel::toggleBookmark,
+                                onBlock = { p -> viewModel.blockUser(p.authorId, p.authorHandle, p.authorName) },
+                                onReport = viewModel::openReportSheet,
+                                onDelete = viewModel::deletePost,
+                                onPollVote = viewModel::voteInPoll
+                            )
+                        }
+
+                        composable(ROUTE_FRIENDS) {
+                            FriendsScreen(
+                                state = state,
+                                onOpenSettings = { navController.navigate(ROUTE_SETTINGS) },
+                                onToggleFollow = viewModel::toggleFollow,
+                                onOpenThread = { post -> navController.navigate("thread/${post.id}") },
+                                onLike = viewModel::toggleLike,
+                                onRepost = viewModel::toggleRepost,
+                                onQuote = viewModel::openQuoteComposer,
+                                onShare = viewModel::sharePost,
+                                onBookmark = viewModel::toggleBookmark,
+                                onBlock = { p -> viewModel.blockUser(p.authorId, p.authorHandle, p.authorName) },
+                                onReport = viewModel::openReportSheet,
+                                onDelete = viewModel::deletePost,
+                                onPollVote = viewModel::voteInPoll
+                            )
+                        }
+
+                        composable(ROUTE_INBOX) {
+                            InboxScreen(
+                                state = state,
+                                onOpenSettings = { navController.navigate(ROUTE_SETTINGS) },
+                                onMarkAllActivityRead = viewModel::markAllActivityRead,
+                                onOpenConversation = viewModel::markConversationRead,
+                                onSendMessage = viewModel::sendDirectMessage
                             )
                         }
 
@@ -289,19 +383,14 @@ fun FlexAppRoot(viewModel: FlexViewModel) {
                             )
                         }
 
-                        composable(ROUTE_ACTIVITY) {
-                            ActivityScreen(
-                                state = state,
-                                onMarkAllRead = viewModel::markAllActivityRead
-                            )
-                        }
-
                         composable(ROUTE_PROFILE) {
                             ProfileScreen(
                                 state = state,
                                 onOpenAuth = { viewModel.openAuthSheet() },
-                                onOpenSettings = { navigateTopLevel(ROUTE_SETTINGS) },
-                                onEditProfile = viewModel::updateProfileDetails,
+                                onOpenSettings = { navController.navigate(ROUTE_SETTINGS) },
+                                onOpenEditProfile = { navController.navigate(ROUTE_EDIT_PROFILE) },
+                                onUpdateAvatar = viewModel::updateProfileAvatar,
+                                onUpdateBanner = viewModel::updateProfileBanner,
                                 onOpenThread = { post -> navController.navigate("thread/${post.id}") },
                                 onLike = viewModel::toggleLike,
                                 onRepost = viewModel::toggleRepost,
@@ -313,6 +402,43 @@ fun FlexAppRoot(viewModel: FlexViewModel) {
                                 onDelete = viewModel::deletePost,
                                 onPollVote = viewModel::voteInPoll
                             )
+                        }
+
+                        composable(ROUTE_EDIT_PROFILE) {
+                            val user = state.currentUser
+                            if (user != null) {
+                                EditProfileScreen(
+                                    user = user,
+                                    onBack = { navController.popBackStack() },
+                                    onOpenField = { field ->
+                                        navController.navigate("edit_profile_field/${field.routeKey}")
+                                    },
+                                    onUpdateAvatar = viewModel::updateProfileAvatar,
+                                    onUpdateBanner = viewModel::updateProfileBanner,
+                                    onOpenPhoneLink = viewModel::openPhoneLinkDialog,
+                                    onRemoveVerification = viewModel::removeVerificationStatus
+                                )
+                            } else {
+                                LaunchedEffect(Unit) { navController.popBackStack() }
+                            }
+                        }
+
+                        composable(
+                            route = ROUTE_EDIT_PROFILE_FIELD,
+                            arguments = listOf(navArgument("field") { type = NavType.StringType })
+                        ) { entry ->
+                            val field = EditProfileField.fromKey(entry.arguments?.getString("field"))
+                            val user = state.currentUser
+                            if (user != null) {
+                                EditProfileFieldScreen(
+                                    field = field,
+                                    user = user,
+                                    onBack = { navController.popBackStack() },
+                                    onSave = { value -> viewModel.updateProfileField(field, value) }
+                                )
+                            } else {
+                                LaunchedEffect(Unit) { navController.popBackStack() }
+                            }
                         }
 
                         composable(ROUTE_SETTINGS) {
@@ -330,6 +456,9 @@ fun FlexAppRoot(viewModel: FlexViewModel) {
                                 onOpenBlockList = { navController.navigate(ROUTE_BLOCK_LIST) },
                                 onOpenReports = { navController.navigate(ROUTE_REPORTS) },
                                 onOpenAuth = { tab -> viewModel.openAuthSheet(tab) },
+                                onOpenPhoneLink = viewModel::openPhoneLinkDialog,
+                                onOpenEditProfile = { navController.navigate(ROUTE_EDIT_PROFILE) },
+                                onRemoveVerification = viewModel::removeVerificationStatus,
                                 onSignOut = viewModel::signOut
                             )
                         }
@@ -387,9 +516,24 @@ fun FlexAppRoot(viewModel: FlexViewModel) {
             onSignInEmail = viewModel::signInWithEmail,
             onSignUpEmail = viewModel::signUpWithEmail,
             onGoogleSignIn = viewModel::signInWithGoogleToken,
-            onSendTwilioCode = viewModel::sendTwilioCode,
-            onVerifyTwilioCode = viewModel::verifyTwilioCode,
-            onResetPhoneStep = viewModel::resetPhoneStep
+            onGoogleOAuthFallback = viewModel::signInWithGoogleOAuthBrowser,
+            onAuthError = viewModel::reportAuthError
+        )
+    }
+
+    if (state.phoneLink.isDialogOpen) {
+        LinkPhoneDialog(
+            currentUser = state.currentUser,
+            phoneLink = state.phoneLink,
+            onDismiss = viewModel::dismissPhoneLinkDialog,
+            onSaveOnly = viewModel::savePhoneNumberToAccount,
+            onSendCode = { phone -> viewModel.sendPhoneLinkCode(phone, forUnbond = false) },
+            onEnterCodeManually = { phone -> viewModel.openManualPinEntry(phone, forUnbond = state.phoneLink.unbondMode) },
+            onVerifyCode = viewModel::verifyPhoneLinkCode,
+            onResendCode = viewModel::resendPhoneLinkCode,
+            onResetStep = viewModel::resetPhoneLinkStep,
+            onStartVerifiedRemove = viewModel::startVerifiedPhoneRemoval,
+            onRemovePhone = viewModel::removeLinkedPhoneNumber
         )
     }
 

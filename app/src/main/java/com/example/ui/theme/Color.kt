@@ -20,11 +20,11 @@ val SteelMuted = Color(0xFF949CAD)
 val DarkHairline = Color(0xFF232734)
 val DarkThreadLine = Color(0xFF2E3446)
 
-// Brand & Semantic Accents
-val CobaltPrimary = Color(0xFF2563EB)
-val CobaltBright = Color(0xFF60A5FA)
-val CobaltContainerLight = Color(0xFFE6EEFF)
-val CobaltContainerDark = Color(0xFF162544)
+// Brand & Semantic Accents — Flex Cyan & Obsidian (matching app screenshots)
+val CobaltPrimary = Color(0xFF0097B2)
+val CobaltBright = Color(0xFF22D3EE)
+val CobaltContainerLight = Color(0xFFE0F4F8)
+val CobaltContainerDark = Color(0xFF0E333D)
 
 val LikeRose = Color(0xFFF43F5E)
 val RepostEmerald = Color(0xFF10B981)
