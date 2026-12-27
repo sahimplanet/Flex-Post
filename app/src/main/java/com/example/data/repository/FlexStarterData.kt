@@ -1,0 +1,289 @@
+package com.example.data.repository
+
+import com.example.R
+import com.example.data.model.ActivityItem
+import com.example.data.model.ActivityType
+import com.example.data.model.FlexPost
+import com.example.data.model.PollData
+import com.example.data.model.PrivacySettings
+import com.example.data.model.QuotedPost
+import com.example.data.model.TrendingTopic
+import com.example.data.model.UserProfile
+import com.example.data.model.VisibilityScope
+
+object FlexStarterData {
+    val topics = listOf("All", "Design", "Tech", "Culture", "Architecture", "Creators")
+
+    val profiles = listOf(
+        UserProfile(
+            id = "u_maya",
+            handle = "mayalin",
+            displayName = "Maya Lin",
+            bio = "Product designer & typography nerd. Sharing daily studio notes and calm software ideas.",
+            avatarRes = R.drawable.img_avatar_creator_1798365023141,
+            avatarInitials = "ML",
+            avatarColorIndex = 0,
+            isVerified = true,
+            phoneVerified = true,
+            website = "mayalin.studio",
+            followersCount = 14820,
+            followingCount = 412,
+            privacy = PrivacySettings(
+                followingVisibility = VisibilityScope.EVERYONE,
+                followersVisibility = VisibilityScope.EVERYONE,
+                likesVisibility = VisibilityScope.EVERYONE
+            )
+        ),
+        UserProfile(
+            id = "u_devon",
+            handle = "devonbuilds",
+            displayName = "Devon Brooks",
+            bio = "Shipping Android & Kotlin tools in public. Obsessed with crisp motion and clean APIs.",
+            avatarInitials = "DB",
+            avatarColorIndex = 1,
+            isVerified = true,
+            followersCount = 9340,
+            followingCount = 285,
+            privacy = PrivacySettings(
+                followingVisibility = VisibilityScope.FOLLOWERS,
+                followersVisibility = VisibilityScope.EVERYONE,
+                likesVisibility = VisibilityScope.EVERYONE
+            )
+        ),
+        UserProfile(
+            id = "u_sora",
+            handle = "soraframe",
+            displayName = "Sora Takahashi",
+            bio = "Architectural photographer chasing blue hour geometry across Tokyo, Zurich, and Lisbon.",
+            avatarInitials = "ST",
+            avatarColorIndex = 2,
+            isVerified = false,
+            followersCount = 6120,
+            followingCount = 194,
+            privacy = PrivacySettings(
+                followingVisibility = VisibilityScope.ONLY_ME,
+                followersVisibility = VisibilityScope.EVERYONE,
+                likesVisibility = VisibilityScope.EVERYONE
+            )
+        ),
+        UserProfile(
+            id = "u_elena",
+            handle = "elenacooks",
+            displayName = "Elena Morales",
+            bio = "Editorial writer & creative strategist. Building thoughtful community newsletters.",
+            avatarInitials = "EM",
+            avatarColorIndex = 3,
+            isVerified = true,
+            followersCount = 4580,
+            followingCount = 530,
+            privacy = PrivacySettings(
+                followingVisibility = VisibilityScope.EVERYONE,
+                followersVisibility = VisibilityScope.FOLLOWERS,
+                likesVisibility = VisibilityScope.FOLLOWERS
+            )
+        )
+    )
+
+    val posts: List<FlexPost>
+        get() {
+            val now = System.currentTimeMillis()
+            return listOf(
+                FlexPost(
+                    id = "p_1",
+                    authorId = "u_maya",
+                    authorName = "Maya Lin",
+                    authorHandle = "mayalin",
+                    authorAvatarRes = R.drawable.img_avatar_creator_1798365023141,
+                    authorInitials = "ML",
+                    authorColorIndex = 0,
+                    authorVerified = true,
+                    content = "Golden hour hit the desk just right while sketching our next mobile feed layout. Removing heavy card borders and letting typography breathe immediately cut visual noise in half. #Design",
+                    timestampLabel = "18m",
+                    createdAtMillis = now - 18 * 60_000L,
+                    topic = "Design",
+                    mediaResId = R.drawable.img_post_workspace_1798365022668,
+                    baseLikesCount = 142,
+                    baseRepostsCount = 24,
+                    baseRepliesCount = 2,
+                    threadPosition = 1,
+                    threadTotal = 2
+                ),
+                FlexPost(
+                    id = "p_1_reply_1",
+                    authorId = "u_maya",
+                    authorName = "Maya Lin",
+                    authorHandle = "mayalin",
+                    authorAvatarRes = R.drawable.img_avatar_creator_1798365023141,
+                    authorInitials = "ML",
+                    authorColorIndex = 0,
+                    authorVerified = true,
+                    parentPostId = "p_1",
+                    content = "Thread 2/2: Pairing Space Grotesk for the wordmark and Plus Jakarta Sans for body copy keeps short replies super readable on both light and obsidian themes.",
+                    timestampLabel = "16m",
+                    createdAtMillis = now - 16 * 60_000L,
+                    topic = "Design",
+                    baseLikesCount = 58,
+                    baseRepostsCount = 6,
+                    baseRepliesCount = 0,
+                    threadPosition = 2,
+                    threadTotal = 2
+                ),
+                FlexPost(
+                    id = "p_1_reply_2",
+                    authorId = "u_devon",
+                    authorName = "Devon Brooks",
+                    authorHandle = "devonbuilds",
+                    authorInitials = "DB",
+                    authorColorIndex = 1,
+                    authorVerified = true,
+                    parentPostId = "p_1",
+                    content = "Hairline dividers + generous vertical rhythm beats nested shadows every single time. Cleanest feed I've seen this week.",
+                    timestampLabel = "9m",
+                    createdAtMillis = now - 9 * 60_000L,
+                    topic = "Design",
+                    baseLikesCount = 19,
+                    baseRepostsCount = 2,
+                    baseRepliesCount = 0
+                ),
+                FlexPost(
+                    id = "p_2",
+                    authorId = "u_devon",
+                    authorName = "Devon Brooks",
+                    authorHandle = "devonbuilds",
+                    authorInitials = "DB",
+                    authorColorIndex = 1,
+                    authorVerified = true,
+                    content = "Hot take for social apps in 2026: every account should get strictly one like per post — even on your own thread. No inflated numbers, just real signal. Quick poll:",
+                    timestampLabel = "1h",
+                    createdAtMillis = now - 60 * 60_000L,
+                    topic = "Tech",
+                    poll = PollData(
+                        question = "What matters most in a modern social feed?",
+                        options = listOf(
+                            "Chronological Following tab",
+                            "Strict privacy & hide-likes controls",
+                            "Clean multi-part threads"
+                        ),
+                        voteCounts = listOf(64, 91, 48)
+                    ),
+                    baseLikesCount = 87,
+                    baseRepostsCount = 15,
+                    baseRepliesCount = 1
+                ),
+                FlexPost(
+                    id = "p_2_reply_1",
+                    authorId = "u_elena",
+                    authorName = "Elena Morales",
+                    authorHandle = "elenacooks",
+                    authorInitials = "EM",
+                    authorColorIndex = 3,
+                    authorVerified = true,
+                    parentPostId = "p_2",
+                    content = "Controlling who sees my following list and likes count is honestly non-negotiable now. So refreshing to see it right in Settings.",
+                    timestampLabel = "41m",
+                    createdAtMillis = now - 41 * 60_000L,
+                    topic = "Tech",
+                    baseLikesCount = 31,
+                    baseRepostsCount = 4,
+                    baseRepliesCount = 0
+                ),
+                FlexPost(
+                    id = "p_3",
+                    authorId = "u_sora",
+                    authorName = "Sora Takahashi",
+                    authorHandle = "soraframe",
+                    authorInitials = "ST",
+                    authorColorIndex = 2,
+                    authorVerified = false,
+                    content = "Blue hour reflection outside the contemporary pavilion. Warm amber interior lighting against a cobalt sky never fails. #Architecture",
+                    timestampLabel = "3h",
+                    createdAtMillis = now - 3 * 3600_000L,
+                    topic = "Architecture",
+                    mediaResId = R.drawable.img_post_architecture_1798365022645,
+                    baseLikesCount = 318,
+                    baseRepostsCount = 67,
+                    baseRepliesCount = 0
+                ),
+                FlexPost(
+                    id = "p_4",
+                    authorId = "u_elena",
+                    authorName = "Elena Morales",
+                    authorHandle = "elenacooks",
+                    authorInitials = "EM",
+                    authorColorIndex = 3,
+                    authorVerified = true,
+                    content = "Adding my voice to this — small, high-trust communities feel ten times more rewarding than chasing viral feeds. #Culture #Creators",
+                    timestampLabel = "5h",
+                    createdAtMillis = now - 5 * 3600_000L,
+                    topic = "Culture",
+                    quotedPost = QuotedPost(
+                        id = "p_2",
+                        authorName = "Devon Brooks",
+                        authorHandle = "devonbuilds",
+                        authorVerified = true,
+                        content = "Every account should get strictly one like per post — even on your own thread. No inflated numbers, just real signal.",
+                        timestampLabel = "1h"
+                    ),
+                    baseLikesCount = 54,
+                    baseRepostsCount = 11,
+                    baseRepliesCount = 0,
+                    authorLikesVisibility = VisibilityScope.FOLLOWERS
+                )
+            )
+        }
+
+    val activityItems = listOf(
+        ActivityItem(
+            id = "a_1",
+            type = ActivityType.LIKE,
+            actorName = "Maya Lin",
+            actorHandle = "mayalin",
+            actorColorIndex = 0,
+            actorInitials = "ML",
+            postPreview = "Welcome to Flex — your calm new space for crisp threads.",
+            timestampLabel = "12m",
+            isUnread = true
+        ),
+        ActivityItem(
+            id = "a_2",
+            type = ActivityType.REPLY,
+            actorName = "Devon Brooks",
+            actorHandle = "devonbuilds",
+            actorColorIndex = 1,
+            actorInitials = "DB",
+            postPreview = "Loving the dark mode contrast and privacy options!",
+            timestampLabel = "44m",
+            isUnread = true
+        ),
+        ActivityItem(
+            id = "a_3",
+            type = ActivityType.REPOST,
+            actorName = "Sora Takahashi",
+            actorHandle = "soraframe",
+            actorColorIndex = 2,
+            actorInitials = "ST",
+            postPreview = "Blue hour reflection outside the contemporary pavilion.",
+            timestampLabel = "2h",
+            isUnread = false
+        ),
+        ActivityItem(
+            id = "a_4",
+            type = ActivityType.FOLLOW,
+            actorName = "Elena Morales",
+            actorHandle = "elenacooks",
+            actorColorIndex = 3,
+            actorInitials = "EM",
+            postPreview = null,
+            timestampLabel = "5h",
+            isUnread = false
+        )
+    )
+
+    val trendingTopics = listOf(
+        TrendingTopic("#DesignSystems", "Design", "12.4K posts"),
+        TrendingTopic("#FlexCommunity", "Creators", "8.9K posts"),
+        TrendingTopic("#BlueHour", "Architecture", "5.2K posts"),
+        TrendingTopic("#KotlinCompose", "Tech", "18.1K posts"),
+        TrendingTopic("#PrivacyFirst", "Culture", "9.6K posts")
+    )
+}

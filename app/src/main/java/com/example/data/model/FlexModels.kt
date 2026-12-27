@@ -1,0 +1,267 @@
+package com.example.data.model
+
+import androidx.annotation.DrawableRes
+
+enum class AppearanceMode(val label: String, val subtitle: String) {
+    SYSTEM("System default", "Match your device setting"),
+    LIGHT("Light mode", "Crisp alabaster canvas"),
+    DARK("Dark mode", "Deep obsidian canvas")
+}
+
+enum class VisibilityScope(val label: String, val shortLabel: String) {
+    EVERYONE("Everyone", "Everyone"),
+    FOLLOWERS("Followers only", "Followers"),
+    ONLY_ME("Only me", "Private")
+}
+
+enum class ReplyScope(val label: String) {
+    EVERYONE("Everyone"),
+    FOLLOWING("People you follow"),
+    MENTIONED("Only mentioned")
+}
+
+enum class AuthProvider(val label: String) {
+    GOOGLE("Google"),
+    EMAIL("Email"),
+    PHONE_TWILIO("Phone (Twilio)")
+}
+
+enum class ReportReason(val label: String, val description: String) {
+    SPAM("Spam or scam", "Unsolicited promotion or suspicious links"),
+    HARASSMENT("Harassment or bullying", "Targeted abuse, threats, or intimidation"),
+    MISINFORMATION("Misinformation", "False or misleading claims presented as fact"),
+    HATE_SPEECH("Hate speech", "Attacks based on protected identity"),
+    IMPERSONATION("Impersonation", "Pretending to be another person or brand"),
+    INAPPROPRIATE("Inappropriate content", "Graphic, explicit, or unsafe media")
+}
+
+enum class ReportStatus(val label: String) {
+    RECEIVED("Received"),
+    UNDER_REVIEW("Under review"),
+    RESOLVED("Resolved")
+}
+
+enum class FeedTab(val label: String) {
+    FOR_YOU("For you"),
+    FOLLOWING("Following")
+}
+
+enum class ActivityType {
+    LIKE,
+    REPLY,
+    REPOST,
+    FOLLOW,
+    MENTION
+}
+
+data class PrivacySettings(
+    val followingVisibility: VisibilityScope = VisibilityScope.EVERYONE,
+    val followersVisibility: VisibilityScope = VisibilityScope.EVERYONE,
+    val likesVisibility: VisibilityScope = VisibilityScope.EVERYONE,
+    val replyVisibility: ReplyScope = ReplyScope.EVERYONE,
+    val isPrivateProfile: Boolean = false
+)
+
+data class AppPreferences(
+    val appearanceMode: AppearanceMode = AppearanceMode.SYSTEM,
+    val compactDensity: Boolean = false,
+    val autoPlayMedia: Boolean = true,
+    val mailchimpOptedIn: Boolean = false
+)
+
+data class UserProfile(
+    val id: String,
+    val handle: String,
+    val displayName: String,
+    val bio: String = "",
+    @DrawableRes val avatarRes: Int? = null,
+    val avatarInitials: String = "FX",
+    val avatarColorIndex: Int = 0,
+    val isVerified: Boolean = false,
+    val phoneVerified: Boolean = false,
+    val phoneE164: String? = null,
+    val email: String? = null,
+    val website: String? = null,
+    val followersCount: Int = 0,
+    val followingCount: Int = 0,
+    val privacy: PrivacySettings = PrivacySettings(),
+    val authProvider: AuthProvider = AuthProvider.EMAIL
+)
+
+data class PollData(
+    val question: String,
+    val options: List<String>,
+    val voteCounts: List<Int>,
+    val userVotedIndex: Int? = null
+) {
+    val totalVotes: Int get() = voteCounts.sum()
+}
+
+data class QuotedPost(
+    val id: String,
+    val authorName: String,
+    val authorHandle: String,
+    val authorVerified: Boolean,
+    val content: String,
+    val timestampLabel: String
+)
+
+data class FlexPost(
+    val id: String,
+    val authorId: String,
+    val authorName: String,
+    val authorHandle: String,
+    @DrawableRes val authorAvatarRes: Int? = null,
+    val authorInitials: String = "FX",
+    val authorColorIndex: Int = 0,
+    val authorVerified: Boolean = false,
+    val parentPostId: String? = null,
+    val content: String,
+    val timestampLabel: String,
+    val createdAtMillis: Long,
+    val topic: String? = null,
+    @DrawableRes val mediaResId: Int? = null,
+    val mediaUriString: String? = null,
+    val quotedPost: QuotedPost? = null,
+    val poll: PollData? = null,
+    val baseLikesCount: Int = 0,
+    val baseRepostsCount: Int = 0,
+    val baseRepliesCount: Int = 0,
+    val threadPosition: Int? = null,
+    val threadTotal: Int? = null,
+    val authorLikesVisibility: VisibilityScope = VisibilityScope.EVERYONE
+)
+
+data class BlockedUserEntry(
+    val userId: String,
+    val handle: String,
+    val displayName: String,
+    val blockedAtLabel: String,
+    val reason: String? = null
+)
+
+data class ReportEntry(
+    val id: String,
+    val targetPostId: String?,
+    val targetUserId: String,
+    val targetHandle: String,
+    val targetPreview: String,
+    val reason: ReportReason,
+    val details: String,
+    val status: ReportStatus,
+    val createdAtLabel: String
+)
+
+data class ActivityItem(
+    val id: String,
+    val type: ActivityType,
+    val actorName: String,
+    val actorHandle: String,
+    val actorColorIndex: Int,
+    val actorInitials: String,
+    val postPreview: String? = null,
+    val timestampLabel: String,
+    val isUnread: Boolean = false
+)
+
+data class TrendingTopic(
+    val tag: String,
+    val category: String,
+    val postCountLabel: String
+)
+
+data class AuthPromptState(
+    val isVisible: Boolean = false,
+    val reasonMessage: String = "Sign in to join the conversation on Flex.",
+    val initialTab: AuthSheetTab = AuthSheetTab.SIGN_IN,
+    val pendingOtpPhone: String? = null,
+    val otpSent: Boolean = false,
+    val isLoading: Boolean = false,
+    val errorMessage: String? = null,
+    val statusMessage: String? = null
+)
+
+enum class AuthSheetTab(val label: String) {
+    SIGN_IN("Sign in"),
+    SIGN_UP("Sign up"),
+    PHONE("Phone")
+}
+
+data class FlexUiState(
+    val currentUser: UserProfile? = null,
+    val profiles: List<UserProfile> = emptyList(),
+    val posts: List<FlexPost> = emptyList(),
+    val likedPostIds: Set<String> = emptySet(),
+    val repostedPostIds: Set<String> = emptySet(),
+    val bookmarkedPostIds: Set<String> = emptySet(),
+    val followingUserIds: Set<String> = emptySet(),
+    val blockedUsers: List<BlockedUserEntry> = emptyList(),
+    val reports: List<ReportEntry> = emptyList(),
+    val activityItems: List<ActivityItem> = emptyList(),
+    val trendingTopics: List<TrendingTopic> = emptyList(),
+    val selectedFeedTab: FeedTab = FeedTab.FOR_YOU,
+    val selectedTopicFilter: String = "All",
+    val searchQuery: String = "",
+    val preferences: AppPreferences = AppPreferences(),
+    val isSupabaseConfigured: Boolean = false,
+    val isTwilioConfigured: Boolean = false,
+    val isMailchimpConfigured: Boolean = false,
+    val authPrompt: AuthPromptState = AuthPromptState(),
+    val reportTargetPost: FlexPost? = null,
+    val quoteTargetPost: FlexPost? = null,
+    val viewingProfileId: String? = null,
+    val snackbarMessage: String? = null,
+    val isSyncing: Boolean = false
+) {
+    val isSignedIn: Boolean get() = currentUser != null
+
+    val blockedUserIds: Set<String>
+        get() = blockedUsers.map { it.userId }.toSet()
+
+    fun likesCountFor(post: FlexPost): Int {
+        // Strict rule: each user (including the author) can add at most +1 like.
+        val userAdded = if (likedPostIds.contains(post.id)) 1 else 0
+        return post.baseLikesCount + userAdded
+    }
+
+    fun repostsCountFor(post: FlexPost): Int {
+        val userAdded = if (repostedPostIds.contains(post.id)) 1 else 0
+        return post.baseRepostsCount + userAdded
+    }
+
+    fun repliesCountFor(post: FlexPost): Int {
+        val actualChildren = posts.count { it.parentPostId == post.id && it.authorId !in blockedUserIds }
+        return maxOf(post.baseRepliesCount, actualChildren)
+    }
+
+    fun canSeeLikesCount(post: FlexPost): Boolean {
+        val effectiveVisibility = if (currentUser?.id == post.authorId) {
+            currentUser.privacy.likesVisibility
+        } else {
+            post.authorLikesVisibility
+        }
+        return when (effectiveVisibility) {
+            VisibilityScope.EVERYONE -> true
+            VisibilityScope.FOLLOWERS -> currentUser?.id == post.authorId || post.authorId in followingUserIds
+            VisibilityScope.ONLY_ME -> currentUser?.id == post.authorId
+        }
+    }
+
+    fun canSeeFollowingList(profile: UserProfile): Boolean {
+        if (currentUser?.id == profile.id) return true
+        return when (profile.privacy.followingVisibility) {
+            VisibilityScope.EVERYONE -> true
+            VisibilityScope.FOLLOWERS -> profile.id in followingUserIds
+            VisibilityScope.ONLY_ME -> false
+        }
+    }
+
+    fun canSeeFollowersList(profile: UserProfile): Boolean {
+        if (currentUser?.id == profile.id) return true
+        return when (profile.privacy.followersVisibility) {
+            VisibilityScope.EVERYONE -> true
+            VisibilityScope.FOLLOWERS -> profile.id in followingUserIds
+            VisibilityScope.ONLY_ME -> false
+        }
+    }
+}

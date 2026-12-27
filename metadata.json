@@ -1,0 +1,6 @@
+{
+  "name": "Flex",
+  "description": "A Threads and X-inspired social media app with Supabase backend config, Google/Email/Twilio phone auth, one-like-per-user enforcement, block list, reporting, privacy visibility controls, and dark/light appearance settings.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
