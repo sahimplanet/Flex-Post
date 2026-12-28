@@ -4,9 +4,13 @@ import com.example.R
 import com.example.data.model.ActivityItem
 import com.example.data.model.ActivityType
 import com.example.data.model.FlexPost
+import com.example.data.model.FriendActivityItem
+import com.example.data.model.FriendActivityType
 import com.example.data.model.PollData
 import com.example.data.model.PrivacySettings
 import com.example.data.model.QuotedPost
+import com.example.data.model.SocialPlatform
+import com.example.data.model.StoryItem
 import com.example.data.model.TrendingTopic
 import com.example.data.model.UserProfile
 import com.example.data.model.VisibilityScope
@@ -24,6 +28,8 @@ object FlexStarterData {
             peerColorIndex = 0,
             peerVerified = true,
             unreadCount = 1,
+            isActive = true,
+            lastActiveLabel = "Active",
             messages = listOf(
                 com.example.data.model.DirectMessage(
                     id = "m_1",
@@ -35,7 +41,7 @@ object FlexStarterData {
                 com.example.data.model.DirectMessage(
                     id = "m_2",
                     senderId = "me",
-                    text = "Thanks Maya! Testing the new cyan accent and Art feed tab.",
+                    text = "Thanks Maya! Testing the new cyan accent and custom topic tabs.",
                     timestampLabel = "12m",
                     isFromMe = true
                 ),
@@ -57,6 +63,8 @@ object FlexStarterData {
             peerColorIndex = 1,
             peerVerified = true,
             unreadCount = 0,
+            isActive = true,
+            lastActiveLabel = "Active",
             messages = listOf(
                 com.example.data.model.DirectMessage(
                     id = "m_4",
@@ -87,7 +95,14 @@ object FlexStarterData {
                 followingVisibility = VisibilityScope.EVERYONE,
                 followersVisibility = VisibilityScope.EVERYONE,
                 likesVisibility = VisibilityScope.EVERYONE
-            )
+            ),
+            socialLinks = mapOf(
+                SocialPlatform.INSTAGRAM to "@mayalin.studio",
+                SocialPlatform.X_TWITTER to "@mayalin",
+                SocialPlatform.YOUTUBE to "@mayalindesign"
+            ),
+            isActive = true,
+            lastActiveLabel = "Active"
         ),
         UserProfile(
             id = "u_devon",
@@ -103,7 +118,14 @@ object FlexStarterData {
                 followingVisibility = VisibilityScope.FOLLOWERS,
                 followersVisibility = VisibilityScope.EVERYONE,
                 likesVisibility = VisibilityScope.EVERYONE
-            )
+            ),
+            socialLinks = mapOf(
+                SocialPlatform.GITHUB to "devonbuilds",
+                SocialPlatform.X_TWITTER to "@devonbuilds",
+                SocialPlatform.LINKEDIN to "devonbrooks"
+            ),
+            isActive = true,
+            lastActiveLabel = "Active"
         ),
         UserProfile(
             id = "u_sora",
@@ -119,7 +141,12 @@ object FlexStarterData {
                 followingVisibility = VisibilityScope.ONLY_ME,
                 followersVisibility = VisibilityScope.EVERYONE,
                 likesVisibility = VisibilityScope.EVERYONE
-            )
+            ),
+            socialLinks = mapOf(
+                SocialPlatform.INSTAGRAM to "@soraframe"
+            ),
+            isActive = false,
+            lastActiveLabel = "2h ago"
         ),
         UserProfile(
             id = "u_elena",
@@ -135,9 +162,102 @@ object FlexStarterData {
                 followingVisibility = VisibilityScope.EVERYONE,
                 followersVisibility = VisibilityScope.FOLLOWERS,
                 likesVisibility = VisibilityScope.FOLLOWERS
-            )
+            ),
+            socialLinks = mapOf(
+                SocialPlatform.TIKTOK to "@elenacooks",
+                SocialPlatform.YOUTUBE to "@elenamorales"
+            ),
+            isActive = false,
+            lastActiveLabel = "45m ago"
         )
     )
+
+    val starterStories: List<StoryItem>
+        get() {
+            val now = System.currentTimeMillis()
+            return listOf(
+                StoryItem(
+                    id = "st_maya_1",
+                    authorId = "u_maya",
+                    authorName = "Maya Lin",
+                    authorHandle = "mayalin",
+                    authorInitials = "ML",
+                    authorColorIndex = 0,
+                    authorAvatarRes = R.drawable.img_avatar_creator_1798365023141,
+                    caption = "Morning coffee & sketching new feed motion curves in the studio.",
+                    backgroundColorIndex = 0,
+                    timestampLabel = "24m",
+                    createdAtMillis = now - 24 * 60_000L
+                ),
+                StoryItem(
+                    id = "st_maya_2",
+                    authorId = "u_maya",
+                    authorName = "Maya Lin",
+                    authorHandle = "mayalin",
+                    authorInitials = "ML",
+                    authorColorIndex = 0,
+                    authorAvatarRes = R.drawable.img_avatar_creator_1798365023141,
+                    caption = "Golden hour hit the desk just right today.",
+                    backgroundColorIndex = 1,
+                    timestampLabel = "12m",
+                    createdAtMillis = now - 12 * 60_000L
+                ),
+                StoryItem(
+                    id = "st_devon_1",
+                    authorId = "u_devon",
+                    authorName = "Devon Brooks",
+                    authorHandle = "devonbuilds",
+                    authorInitials = "DB",
+                    authorColorIndex = 1,
+                    caption = "Testing 30-second video clips with crisp photo overlays on Flex!",
+                    backgroundColorIndex = 2,
+                    timestampLabel = "1h",
+                    createdAtMillis = now - 60 * 60_000L
+                )
+            )
+        }
+
+    // Strictly scoped to Friends tab: comments, stories, and video reposts only (never watch/like history).
+    val starterFriendActivities: List<FriendActivityItem>
+        get() = listOf(
+            FriendActivityItem(
+                id = "fa_1",
+                friendId = "u_maya",
+                friendName = "Maya Lin",
+                friendHandle = "mayalin",
+                friendInitials = "ML",
+                friendColorIndex = 0,
+                friendAvatarRes = R.drawable.img_avatar_creator_1798365023141,
+                type = FriendActivityType.STORY,
+                previewText = "Morning coffee & sketching new feed motion curves in the studio.",
+                timestampLabel = "12m",
+                targetStoryId = "st_maya_1"
+            ),
+            FriendActivityItem(
+                id = "fa_2",
+                friendId = "u_devon",
+                friendName = "Devon Brooks",
+                friendHandle = "devonbuilds",
+                friendInitials = "DB",
+                friendColorIndex = 1,
+                type = FriendActivityType.COMMENT,
+                previewText = "Hairline dividers + generous vertical rhythm beats nested shadows every single time.",
+                timestampLabel = "9m",
+                targetPostId = "p_1"
+            ),
+            FriendActivityItem(
+                id = "fa_3",
+                friendId = "u_devon",
+                friendName = "Devon Brooks",
+                friendHandle = "devonbuilds",
+                friendInitials = "DB",
+                friendColorIndex = 1,
+                type = FriendActivityType.VIDEO_REPOST,
+                previewText = "Blue hour reflection outside the contemporary pavilion (0:24 clip).",
+                timestampLabel = "32m",
+                targetPostId = "p_3"
+            )
+        )
 
     val posts: List<FlexPost>
         get() {
@@ -255,6 +375,9 @@ object FlexStarterData {
                     createdAtMillis = now - 3 * 3600_000L,
                     topic = "Architecture",
                     mediaResId = R.drawable.img_post_architecture_1798365022645,
+                    videoDurationSeconds = 24,
+                    repostedByFriendId = "u_devon",
+                    repostedByFriendName = "Devon Brooks",
                     baseLikesCount = 318,
                     baseRepostsCount = 67,
                     baseRepliesCount = 0

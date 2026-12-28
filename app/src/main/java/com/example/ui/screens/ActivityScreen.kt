@@ -48,7 +48,6 @@ import com.example.data.model.ActivityType
 import com.example.data.model.FlexUiState
 import com.example.ui.components.FlexAvatar
 import com.example.ui.components.HairlineDivider
-import com.example.ui.components.VersionFooter
 import com.example.ui.theme.FlexThemeTokens
 
 private enum class ActivityFilter(val label: String) {
@@ -203,10 +202,6 @@ fun ActivityScreen(
                 )
             }
             HairlineDivider()
-        }
-
-        item(key = "activity_version_footer") {
-            VersionFooter()
         }
     }
 }

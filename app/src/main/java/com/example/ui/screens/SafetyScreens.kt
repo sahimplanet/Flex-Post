@@ -38,7 +38,6 @@ import com.example.data.model.BlockedUserEntry
 import com.example.data.model.ReportEntry
 import com.example.ui.components.FlexAvatar
 import com.example.ui.components.HairlineDivider
-import com.example.ui.components.VersionFooter
 import com.example.ui.theme.FlexThemeTokens
 
 @Composable
@@ -134,10 +133,6 @@ fun BlockListScreen(
                         }
                     }
                 }
-            }
-
-            item(key = "block_list_footer") {
-                VersionFooter()
             }
         }
     }
@@ -251,10 +246,6 @@ fun ReportsHistoryScreen(
                         }
                     }
                 }
-            }
-
-            item(key = "reports_footer") {
-                VersionFooter()
             }
         }
     }

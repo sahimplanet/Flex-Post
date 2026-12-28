@@ -21,6 +21,15 @@ val PlusJakartaSansFamily = FontFamily(
     Font(R.font.plus_jakarta_sans, FontWeight.Bold)
 )
 
+val AnybodyFontFamily = FontFamily(
+    Font(R.font.anybody, FontWeight.Normal),
+    Font(R.font.anybody, FontWeight.Medium),
+    Font(R.font.anybody, FontWeight.SemiBold),
+    Font(R.font.anybody, FontWeight.Bold),
+    Font(R.font.anybody, FontWeight.ExtraBold),
+    Font(R.font.anybody, FontWeight.Black)
+)
+
 val FlexTypography = Typography(
     displaySmall = TextStyle(
         fontFamily = SpaceGroteskFamily,

@@ -41,8 +41,6 @@ import androidx.compose.ui.unit.dp
 import com.example.R
 import com.example.data.model.FlexPost
 import com.example.data.model.ReportReason
-import com.example.ui.components.HairlineDivider
-import com.example.ui.components.VersionFooter
 import com.example.ui.theme.FlexThemeTokens
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -159,8 +157,6 @@ fun ReportSheet(
             ) {
                 Text("Submit Report")
             }
-            HairlineDivider(modifier = Modifier.padding(top = 12.dp))
-            VersionFooter()
         }
     }
 }

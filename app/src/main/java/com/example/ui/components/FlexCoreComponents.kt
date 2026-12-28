@@ -41,7 +41,7 @@ import com.example.ui.theme.SpaceGroteskFamily
  * Per project versioning rule, increment by 00.96 on every pushed change (e.g., v. 00.00 -> v. 00.96).
  */
 object AppVersion {
-    const val CURRENT = "v. 04.80"
+    const val CURRENT = "v. 06.72"
 }
 
 @Composable
@@ -107,48 +107,88 @@ fun FlexAvatar(
     colorIndex: Int,
     size: Dp = 42.dp,
     modifier: Modifier = Modifier,
-    avatarUriString: String? = null
+    avatarUriString: String? = null,
+    hasActiveStory: Boolean = false,
+    storyViewed: Boolean = false
 ) {
-    if (!avatarUriString.isNullOrBlank()) {
-        AsyncImage(
-            model = avatarUriString,
-            contentDescription = stringResource(R.string.cd_author_avatar),
-            contentScale = ContentScale.Crop,
-            modifier = modifier
-                .size(size)
-                .clip(CircleShape)
-                .background(MaterialTheme.colorScheme.surfaceVariant)
-        )
-    } else if (avatarRes != null) {
-        val previewPainter = if (LocalInspectionMode.current) painterResource(avatarRes) else null
-        AsyncImage(
-            model = avatarRes,
-            contentDescription = stringResource(R.string.cd_author_avatar),
-            placeholder = previewPainter,
-            error = previewPainter,
-            contentScale = ContentScale.Crop,
-            modifier = modifier
-                .size(size)
-                .clip(CircleShape)
-                .background(MaterialTheme.colorScheme.surfaceVariant)
-        )
-    } else {
-        val bg = AvatarPalette[colorIndex.coerceAtLeast(0) % AvatarPalette.size]
+    val avatarContent: @Composable (Dp) -> Unit = { innerSize ->
+        if (!avatarUriString.isNullOrBlank()) {
+            AsyncImage(
+                model = avatarUriString,
+                contentDescription = stringResource(R.string.cd_author_avatar),
+                contentScale = ContentScale.Crop,
+                modifier = Modifier
+                    .size(innerSize)
+                    .clip(CircleShape)
+                    .background(MaterialTheme.colorScheme.surfaceVariant)
+            )
+        } else if (avatarRes != null) {
+            val previewPainter = if (LocalInspectionMode.current) painterResource(avatarRes) else null
+            AsyncImage(
+                model = avatarRes,
+                contentDescription = stringResource(R.string.cd_author_avatar),
+                placeholder = previewPainter,
+                error = previewPainter,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier
+                    .size(innerSize)
+                    .clip(CircleShape)
+                    .background(MaterialTheme.colorScheme.surfaceVariant)
+            )
+        } else {
+            val bg = AvatarPalette[colorIndex.coerceAtLeast(0) % AvatarPalette.size]
+            Box(
+                modifier = Modifier
+                    .size(innerSize)
+                    .clip(CircleShape)
+                    .background(bg),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    text = initials.take(2).uppercase(),
+                    style = MaterialTheme.typography.labelLarge.copy(
+                        fontSize = (innerSize.value * 0.36f).sp,
+                        fontWeight = FontWeight.Bold
+                    ),
+                    color = Color.White
+                )
+            }
+        }
+    }
+
+    if (hasActiveStory) {
+        val ringBrush = if (storyViewed) {
+            Brush.linearGradient(
+                listOf(
+                    FlexThemeTokens.colors.mutedText.copy(alpha = 0.45f),
+                    FlexThemeTokens.colors.mutedText.copy(alpha = 0.25f)
+                )
+            )
+        } else {
+            Brush.linearGradient(
+                listOf(
+                    Color(0xFF00B8D4),
+                    Color(0xFF7C4DFF),
+                    Color(0xFFFF4081)
+                )
+            )
+        }
         Box(
             modifier = modifier
-                .size(size)
+                .size(size + 6.dp)
                 .clip(CircleShape)
-                .background(bg),
+                .background(ringBrush)
+                .padding(2.5.dp)
+                .clip(CircleShape)
+                .background(MaterialTheme.colorScheme.background)
+                .padding(2.dp),
             contentAlignment = Alignment.Center
         ) {
-            Text(
-                text = initials.take(2).uppercase(),
-                style = MaterialTheme.typography.labelLarge.copy(
-                    fontSize = (size.value * 0.36f).sp,
-                    fontWeight = FontWeight.Bold
-                ),
-                color = Color.White
-            )
+            avatarContent(size - 3.dp)
+        }
+    } else {
+        Box(modifier = modifier, contentAlignment = Alignment.Center) {
+            avatarContent(size)
         }
     }
 }

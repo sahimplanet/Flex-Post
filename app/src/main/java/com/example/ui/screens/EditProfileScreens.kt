@@ -59,11 +59,12 @@ import coil.compose.AsyncImage
 import com.example.R
 import com.example.data.model.EditProfileField
 import com.example.data.model.MAX_BIO_WORDS
+import com.example.data.model.SocialPlatform
 import com.example.data.model.UserProfile
 import com.example.data.model.countWords
 import com.example.ui.components.FlexAvatar
 import com.example.ui.components.HairlineDivider
-import com.example.ui.components.VersionFooter
+import com.example.ui.components.socialPlatformIcon
 import com.example.ui.theme.FlexThemeTokens
 
 @Composable
@@ -73,6 +74,7 @@ fun EditProfileScreen(
     onOpenField: (EditProfileField) -> Unit,
     onUpdateAvatar: (Uri?) -> Unit,
     onUpdateBanner: (Uri?) -> Unit,
+    onUpdateSocialLink: (SocialPlatform, String) -> Unit,
     onOpenPhoneLink: () -> Unit,
     onRemoveVerification: () -> Unit,
     modifier: Modifier = Modifier
@@ -384,8 +386,60 @@ fun EditProfileScreen(
         }
         HairlineDivider()
 
+        // Social media links (displayed as clickable icons under followers on Profile)
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 14.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Text(
+                text = "Social media links",
+                style = MaterialTheme.typography.titleSmall,
+                fontWeight = FontWeight.Bold
+            )
+            Text(
+                text = "Added links appear as icons right under your followers count on your profile.",
+                style = MaterialTheme.typography.bodySmall,
+                color = FlexThemeTokens.colors.mutedText
+            )
+            SocialPlatform.entries.forEach { platform ->
+                var draft by remember(platform, user.socialLinks[platform]) {
+                    mutableStateOf(user.socialLinks[platform].orEmpty())
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Icon(
+                        imageVector = socialPlatformIcon(platform),
+                        contentDescription = platform.label,
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(20.dp)
+                    )
+                    OutlinedTextField(
+                        value = draft,
+                        onValueChange = { draft = it },
+                        label = { Text(platform.label) },
+                        placeholder = { Text(platform.placeholder) },
+                        singleLine = true,
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("social_input_${platform.name.lowercase()}")
+                    )
+                    TextButton(
+                        onClick = { onUpdateSocialLink(platform, draft) },
+                        modifier = Modifier.testTag("social_save_${platform.name.lowercase()}")
+                    ) {
+                        Text("Save")
+                    }
+                }
+            }
+        }
+
         Spacer(modifier = Modifier.height(24.dp))
-        VersionFooter()
     }
 }
 
@@ -592,7 +646,5 @@ fun EditProfileFieldScreen(
                 )
             }
         }
-
-        VersionFooter()
     }
 }

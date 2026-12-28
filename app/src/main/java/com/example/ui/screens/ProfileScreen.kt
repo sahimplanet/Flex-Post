@@ -64,8 +64,8 @@ import com.example.data.model.FlexUiState
 import com.example.ui.components.FlexAvatar
 import com.example.ui.components.FlexPostCard
 import com.example.ui.components.HairlineDivider
+import com.example.ui.components.SocialLinksIconRow
 import com.example.ui.components.VerifiedBadge
-import com.example.ui.components.VersionFooter
 import com.example.ui.theme.FlexThemeTokens
 
 private enum class ProfileTab(val label: String) {
@@ -81,6 +81,8 @@ fun ProfileScreen(
     onOpenAuth: () -> Unit,
     onOpenSettings: () -> Unit,
     onOpenEditProfile: () -> Unit,
+    onAddStoryClick: () -> Unit,
+    onViewStoryClick: (String) -> Unit,
     onUpdateAvatar: (Uri?) -> Unit,
     onUpdateBanner: (Uri?) -> Unit,
     onOpenThread: (FlexPost) -> Unit,
@@ -159,7 +161,6 @@ fun ProfileScreen(
                 Text("Sign in or create account")
             }
             Spacer(modifier = Modifier.weight(1f))
-            VersionFooter()
         }
         return
     }
@@ -300,7 +301,9 @@ fun ProfileScreen(
                                     initials = user.avatarInitials,
                                     colorIndex = user.avatarColorIndex,
                                     size = 80.dp,
-                                    avatarUriString = user.avatarUriString
+                                    avatarUriString = user.avatarUriString,
+                                    hasActiveStory = state.hasActiveStory(user.id),
+                                    storyViewed = !state.hasUnviewedStory(user.id)
                                 )
                             }
                             Surface(
@@ -322,16 +325,28 @@ fun ProfileScreen(
                             }
                         }
 
-                        OutlinedButton(
-                            onClick = onOpenEditProfile,
-                            shape = RoundedCornerShape(50),
-                            modifier = Modifier
-                                .padding(top = 10.dp)
-                                .testTag("edit_profile_button")
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier.padding(top = 10.dp)
                         ) {
-                            Icon(Icons.Rounded.Edit, contentDescription = null, modifier = Modifier.size(16.dp))
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Text("Edit profile")
+                            OutlinedButton(
+                                onClick = {
+                                    if (state.hasActiveStory(user.id)) onViewStoryClick(user.id) else onAddStoryClick()
+                                },
+                                shape = RoundedCornerShape(50),
+                                modifier = Modifier.testTag("profile_story_button")
+                            ) {
+                                Text(if (state.hasActiveStory(user.id)) "Story" else "+ Story")
+                            }
+                            OutlinedButton(
+                                onClick = onOpenEditProfile,
+                                shape = RoundedCornerShape(50),
+                                modifier = Modifier.testTag("edit_profile_button")
+                            ) {
+                                Icon(Icons.Rounded.Edit, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text("Edit profile")
+                            }
                         }
                     }
 
@@ -398,6 +413,10 @@ fun ProfileScreen(
                                 style = MaterialTheme.typography.labelMedium,
                                 color = FlexThemeTokens.colors.mutedText
                             )
+                        }
+                        if (user.socialLinks.isNotEmpty()) {
+                            Spacer(modifier = Modifier.height(6.dp))
+                            SocialLinksIconRow(socialLinks = user.socialLinks)
                         }
                     }
                 }
@@ -474,10 +493,6 @@ fun ProfileScreen(
                 )
                 HairlineDivider()
             }
-        }
-
-        item(key = "profile_version_footer") {
-            VersionFooter()
         }
     }
 }

@@ -44,7 +44,6 @@ import com.example.ui.components.FlexAvatar
 import com.example.ui.components.FlexPostCard
 import com.example.ui.components.HairlineDivider
 import com.example.ui.components.VerifiedBadge
-import com.example.ui.components.VersionFooter
 import com.example.ui.theme.FlexThemeTokens
 
 @Composable
@@ -52,6 +51,7 @@ fun ExploreScreen(
     state: FlexUiState,
     onSearchChange: (String) -> Unit,
     onToggleFollow: (String) -> Unit,
+    onOpenProfile: (String) -> Unit,
     onOpenThread: (FlexPost) -> Unit,
     onLike: (FlexPost) -> Unit,
     onRepost: (FlexPost) -> Unit,
@@ -209,7 +209,8 @@ fun ExploreScreen(
             Surface(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 5.dp),
+                    .padding(horizontal = 16.dp, vertical = 5.dp)
+                    .clickable { onOpenProfile(profile.id) },
                 shape = MaterialTheme.shapes.medium,
                 color = MaterialTheme.colorScheme.surface,
                 border = BorderStroke(1.dp, FlexThemeTokens.colors.hairline)
@@ -224,7 +225,10 @@ fun ExploreScreen(
                         avatarRes = profile.avatarRes,
                         initials = profile.avatarInitials,
                         colorIndex = profile.avatarColorIndex,
-                        size = 44.dp
+                        size = 44.dp,
+                        avatarUriString = profile.avatarUriString,
+                        hasActiveStory = state.hasActiveStory(profile.id),
+                        storyViewed = !state.hasUnviewedStory(profile.id)
                     )
                     Spacer(modifier = Modifier.width(12.dp))
                     Column(modifier = Modifier.weight(1f)) {
@@ -304,6 +308,9 @@ fun ExploreScreen(
                     repliesCount = state.repliesCountFor(post),
                     canSeeLikesCount = state.canSeeLikesCount(post),
                     isAlreadyBlocked = state.blockedUserIds.contains(post.authorId),
+                    hasActiveStory = state.hasActiveStory(post.authorId),
+                    storyViewed = !state.hasUnviewedStory(post.authorId),
+                    onAuthorClick = { onOpenProfile(post.authorId) },
                     onPostClick = { onOpenThread(post) },
                     onLikeClick = { onLike(post) },
                     onReplyClick = { onOpenThread(post) },
@@ -318,10 +325,6 @@ fun ExploreScreen(
                 )
                 HairlineDivider()
             }
-        }
-
-        item(key = "explore_version_footer") {
-            VersionFooter()
         }
     }
 }

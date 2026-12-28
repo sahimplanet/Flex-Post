@@ -41,7 +41,6 @@ import com.example.data.model.FlexPost
 import com.example.data.model.FlexUiState
 import com.example.ui.components.FlexPostCard
 import com.example.ui.components.HairlineDivider
-import com.example.ui.components.VersionFooter
 import com.example.ui.theme.FlexThemeTokens
 
 @Composable
@@ -49,6 +48,7 @@ fun ThreadDetailScreen(
     rootPostId: String,
     state: FlexUiState,
     onBack: () -> Unit,
+    onOpenProfile: (String) -> Unit,
     onLike: (FlexPost) -> Unit,
     onRepost: (FlexPost) -> Unit,
     onQuote: (FlexPost) -> Unit,
@@ -110,7 +110,6 @@ fun ThreadDetailScreen(
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
                 Text("This thread is no longer available.", style = MaterialTheme.typography.titleMedium)
-                VersionFooter()
             }
             return@Column
         }
@@ -132,6 +131,9 @@ fun ThreadDetailScreen(
                     canSeeLikesCount = state.canSeeLikesCount(rootPost),
                     isAlreadyBlocked = state.blockedUserIds.contains(rootPost.authorId),
                     showThreadConnectorBelow = replies.isNotEmpty(),
+                    hasActiveStory = state.hasActiveStory(rootPost.authorId),
+                    storyViewed = !state.hasUnviewedStory(rootPost.authorId),
+                    onAuthorClick = { onOpenProfile(rootPost.authorId) },
                     onPostClick = {},
                     onLikeClick = { onLike(rootPost) },
                     onReplyClick = {},
@@ -174,6 +176,9 @@ fun ThreadDetailScreen(
                     canSeeLikesCount = state.canSeeLikesCount(reply),
                     isAlreadyBlocked = state.blockedUserIds.contains(reply.authorId),
                     showThreadConnectorBelow = index < replies.lastIndex && reply.authorId == rootPost.authorId,
+                    hasActiveStory = state.hasActiveStory(reply.authorId),
+                    storyViewed = !state.hasUnviewedStory(reply.authorId),
+                    onAuthorClick = { onOpenProfile(reply.authorId) },
                     onPostClick = {},
                     onLikeClick = { onLike(reply) },
                     onReplyClick = {},
@@ -187,10 +192,6 @@ fun ThreadDetailScreen(
                     onPollVote = { idx -> onPollVote(reply.id, idx) }
                 )
                 HairlineDivider()
-            }
-
-            item(key = "thread_version_footer") {
-                VersionFooter()
             }
         }
 

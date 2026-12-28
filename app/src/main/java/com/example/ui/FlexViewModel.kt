@@ -5,11 +5,14 @@ import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.ImageDecoder
+import android.media.MediaMetadataRetriever
 import android.net.Uri
 import android.os.Build
 import android.util.Patterns
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.example.data.ai.AiTopicTabRepository
+import com.example.data.ai.PlaceholderTopicTabRepository
 import com.example.data.cache.FlexCacheStore
 import com.example.data.model.ActivityItem
 import com.example.data.model.ActivityType
@@ -21,9 +24,12 @@ import com.example.data.model.BlockedUserEntry
 import com.example.data.model.CustomFeedTab
 import com.example.data.model.DirectMessage
 import com.example.data.model.EditProfileField
+import com.example.data.model.EditedPhotoItem
 import com.example.data.model.FeedTab
 import com.example.data.model.FlexPost
 import com.example.data.model.FlexUiState
+import com.example.data.model.FriendActivityItem
+import com.example.data.model.FriendActivityType
 import com.example.data.model.MAX_BIO_WORDS
 import com.example.data.model.PhoneLinkState
 import com.example.data.model.PollData
@@ -33,7 +39,10 @@ import com.example.data.model.ReplyScope
 import com.example.data.model.ReportEntry
 import com.example.data.model.ReportReason
 import com.example.data.model.ReportStatus
+import com.example.data.model.SocialPlatform
+import com.example.data.model.StoryItem
 import com.example.data.model.UserProfile
+import com.example.data.model.VideoPostSettings
 import com.example.data.model.VisibilityScope
 import com.example.data.model.countWords
 import com.example.data.preferences.FlexPreferencesStore
@@ -41,6 +50,8 @@ import com.example.data.remote.FlexRemoteClient
 import com.example.data.remote.ServiceConfig
 import com.example.data.repository.FlexStarterData
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -59,6 +70,7 @@ class FlexViewModel(application: Application) : AndroidViewModel(application) {
     private val prefsStore = FlexPreferencesStore(application)
     private val cacheStore = FlexCacheStore(application)
     private val remote = FlexRemoteClient(File(application.cacheDir, "flex_http_cache"))
+    val aiTopicTabRepository: AiTopicTabRepository = PlaceholderTopicTabRepository()
 
     private val _uiState = MutableStateFlow(
         FlexUiState(
@@ -67,6 +79,8 @@ class FlexViewModel(application: Application) : AndroidViewModel(application) {
             followingUserIds = setOf("u_maya", "u_devon"),
             followerUserIds = setOf("u_maya", "u_devon", "u_elena"),
             activityItems = FlexStarterData.activityItems,
+            friendActivities = FlexStarterData.starterFriendActivities,
+            stories = FlexStarterData.starterStories,
             conversations = FlexStarterData.starterConversations,
             trendingTopics = FlexStarterData.trendingTopics,
             isSupabaseConfigured = ServiceConfig.isSupabaseConfigured,
@@ -81,6 +95,7 @@ class FlexViewModel(application: Application) : AndroidViewModel(application) {
     private var cachedProfilesMap: MutableMap<String, UserProfile> = mutableMapOf()
     private var pendingPhoneChange: Boolean = false
     private var activeUserIdForPrefs: String? = null
+    private val typingJobs: MutableMap<String, Job> = mutableMapOf()
 
     init {
         viewModelScope.launch {
@@ -129,7 +144,21 @@ class FlexViewModel(application: Application) : AndroidViewModel(application) {
             val cachedProfiles = cacheStore.loadProfiles()
             cachedProfiles.forEach { cachedProfilesMap[it.id] = it }
             val cachedPosts = cacheStore.loadPosts()
+            val cachedCustomTabs = cacheStore.loadCustomTabs()
+            val cachedStories = cacheStore.loadStories()
             val cachedSession = cacheStore.loadSession()
+
+            if (cachedCustomTabs.isNotEmpty() || cachedStories.isNotEmpty()) {
+                _uiState.update { state ->
+                    val builtIns = state.customFeedTabs.filter { it.isBuiltIn }
+                    val mergedTabs = (builtIns + cachedCustomTabs).distinctBy { it.id }
+                    val mergedStories = (cachedStories + state.stories).distinctBy { it.id }
+                    state.copy(
+                        customFeedTabs = mergedTabs,
+                        stories = mergedStories
+                    )
+                }
+            }
 
             if (cachedSession != null) {
                 remote.restoreSession(cachedSession)
@@ -311,6 +340,8 @@ class FlexViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             cacheStore.saveProfiles(cachedProfilesMap.values.toList())
             cacheStore.savePosts(snapshot.posts)
+            cacheStore.saveCustomTabs(snapshot.customFeedTabs)
+            cacheStore.saveStories(snapshot.stories)
             cacheStore.saveEngagement(
                 userId = uid,
                 likedPostIds = snapshot.likedPostIds,
@@ -580,6 +611,129 @@ class FlexViewModel(application: Application) : AndroidViewModel(application) {
                 "Sign-in could not be completed. Please try again."
             )
         )
+    }
+
+    fun sendSignInPhoneOtp(phoneInput: String) {
+        val e164 = normalizePhoneE164(phoneInput)
+        if (e164 == null) {
+            setAuthError("Enter your phone number with country code, e.g. +254 712 345 678.")
+            return
+        }
+        viewModelScope.launch {
+            _uiState.update {
+                it.copy(
+                    authPrompt = it.authPrompt.copy(
+                        isLoading = true,
+                        errorMessage = null,
+                        statusMessage = null
+                    )
+                )
+            }
+            if (!ServiceConfig.isSupabaseConfigured && !ServiceConfig.isTwilioConfigured) {
+                setAuthError("Phone sign-in is temporarily unavailable. Try email or Google.")
+                return@launch
+            }
+            remote.sendPhoneOtp(e164, isSignedIn = false).fold(
+                onSuccess = { outcome ->
+                    _uiState.update {
+                        it.copy(
+                            authPrompt = it.authPrompt.copy(
+                                isLoading = false,
+                                pendingOtpPhone = e164,
+                                otpSent = true,
+                                errorMessage = null,
+                                statusMessage = outcome.noticeMessage
+                                    ?.let { msg ->
+                                        FlexRemoteClient.sanitizeUserMessage(
+                                            msg,
+                                            "Enter the verification code sent to $e164."
+                                        )
+                                    }
+                                    ?: "Verification code sent to $e164. Enter it below."
+                            )
+                        )
+                    }
+                },
+                onFailure = { err ->
+                    // Still allow PIN entry in case the SMS arrived despite a network hiccup
+                    _uiState.update {
+                        it.copy(
+                            authPrompt = it.authPrompt.copy(
+                                isLoading = false,
+                                pendingOtpPhone = e164,
+                                otpSent = true,
+                                errorMessage = null,
+                                statusMessage = FlexRemoteClient.sanitizeUserMessage(
+                                    err.message,
+                                    "If your SMS code arrived at $e164, enter it below to sign in."
+                                )
+                            )
+                        )
+                    }
+                }
+            )
+        }
+    }
+
+    fun verifySignInPhoneOtp(codeInput: String) {
+        val code = codeInput.trim().filter { it.isDigit() }
+        val phone = _uiState.value.authPrompt.pendingOtpPhone
+        if (phone.isNullOrBlank()) {
+            setAuthError("Enter your phone number and request a code first.")
+            return
+        }
+        if (code.length < 4 || code.length > 8) {
+            setAuthError("Enter the verification code sent to your phone.")
+            return
+        }
+        viewModelScope.launch {
+            setAuthLoading(true)
+            remote.verifyPhoneOtp(phone, code, isPhoneChange = false).fold(
+                onSuccess = { result ->
+                    if (result.approved && result.session != null) {
+                        val session = result.session
+                        val fallbackHandle = "flex_${phone.takeLast(4)}"
+                        completeSignIn(
+                            userId = session.userId,
+                            displayName = session.displayName ?: "Flex Member",
+                            handle = (session.displayName ?: fallbackHandle)
+                                .lowercase()
+                                .replace(Regex("[^a-z0-9_]"), "")
+                                .ifBlank { fallbackHandle },
+                            email = session.email,
+                            phoneE164 = session.phone ?: phone,
+                            phoneVerified = true,
+                            provider = AuthProvider.PHONE_TWILIO
+                        )
+                    } else if (result.approved) {
+                        setAuthError("Code verified, but sign-in could not finish. Please try email or Google.")
+                    } else {
+                        setAuthError("That code didn't match or expired. Check your SMS and try again.")
+                    }
+                },
+                onFailure = { err ->
+                    setAuthError(
+                        FlexRemoteClient.sanitizeUserMessage(
+                            err.message,
+                            "Could not verify that code right now. Please try again."
+                        )
+                    )
+                }
+            )
+        }
+    }
+
+    fun resetAuthPhoneOtp() {
+        _uiState.update {
+            it.copy(
+                authPrompt = it.authPrompt.copy(
+                    otpSent = false,
+                    pendingOtpPhone = null,
+                    errorMessage = null,
+                    statusMessage = null
+                )
+            )
+        }
     }
 
     // -------------------------------------------------------------------------
@@ -1091,6 +1245,42 @@ class FlexViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    suspend fun createAiTopicTab(topicPrompt: String): com.example.data.ai.GeneratedTabResult? {
+        val clean = topicPrompt.trim()
+        if (clean.length < 2) return null
+        val result = aiTopicTabRepository.generateTopicTab(clean)
+        val tab = result.tab
+        _uiState.update { state ->
+            val exists = state.customFeedTabs.any { it.id == tab.id }
+            val updatedTabs = if (exists) state.customFeedTabs else state.customFeedTabs + tab
+            state.copy(
+                customFeedTabs = updatedTabs,
+                selectedCustomTabId = tab.id,
+                selectedFeedTab = FeedTab.FOR_YOU,
+                selectedTopicFilter = tab.label,
+                snackbarMessage = if (exists) "${tab.label} tab is already pinned" else "Created ${tab.label} tab"
+            )
+        }
+        persistAllToCache()
+        return result
+    }
+
+    fun removeCustomFeedTab(tabId: String) {
+        _uiState.update { state ->
+            val target = state.customFeedTabs.firstOrNull { it.id == tabId } ?: return@update state
+            if (target.isBuiltIn) return@update state
+            val nextTabs = state.customFeedTabs.filterNot { it.id == tabId }
+            val nextSelected = if (state.selectedCustomTabId == tabId) "tab_for_you" else state.selectedCustomTabId
+            state.copy(
+                customFeedTabs = nextTabs,
+                selectedCustomTabId = nextSelected,
+                selectedFeedTab = if (nextSelected == "tab_for_you") FeedTab.FOR_YOU else state.selectedFeedTab,
+                selectedTopicFilter = if (nextSelected == "tab_for_you") "All" else state.selectedTopicFilter
+            )
+        }
+        persistAllToCache()
+    }
+
     fun addCustomFeedTab(rawLabel: String) {
         val clean = rawLabel.trim().removePrefix("#")
         if (clean.length < 2) return
@@ -1103,6 +1293,7 @@ class FlexViewModel(application: Application) : AndroidViewModel(application) {
             id = id,
             label = clean.replaceFirstChar { it.uppercase() },
             topicFilter = clean,
+            keywords = listOf(clean.lowercase()),
             isBuiltIn = false,
             isSparkle = true
         )
@@ -1115,6 +1306,7 @@ class FlexViewModel(application: Application) : AndroidViewModel(application) {
                 snackbarMessage = "Added ${newTab.label} feed tab"
             )
         }
+        persistAllToCache()
     }
 
     fun refreshFeed() {
@@ -1123,7 +1315,7 @@ class FlexViewModel(application: Application) : AndroidViewModel(application) {
             if (ServiceConfig.isSupabaseConfigured) {
                 syncFromRemote()
             } else {
-                kotlinx.coroutines.delay(350L)
+                delay(350L)
             }
             _uiState.update {
                 it.copy(
@@ -1145,6 +1337,7 @@ class FlexViewModel(application: Application) : AndroidViewModel(application) {
             timestampLabel = "now",
             isFromMe = true
         )
+        val isActivePeer = _uiState.value.conversations.firstOrNull { it.id == conversationId }?.isActive == true
         _uiState.update { state ->
             state.copy(
                 conversations = state.conversations.map { convo ->
@@ -1154,15 +1347,43 @@ class FlexViewModel(application: Application) : AndroidViewModel(application) {
                 }
             )
         }
+        if (isActivePeer) {
+            triggerPeerTypingIndicator(conversationId, durationMs = 2600L)
+        }
     }
 
     fun markConversationRead(conversationId: String) {
+        val convo = _uiState.value.conversations.firstOrNull { it.id == conversationId }
         _uiState.update { state ->
             state.copy(
-                conversations = state.conversations.map { convo ->
-                    if (convo.id == conversationId) convo.copy(unreadCount = 0) else convo
+                conversations = state.conversations.map { c ->
+                    if (c.id == conversationId) c.copy(unreadCount = 0) else c
                 }
             )
+        }
+        if (convo?.isActive == true && convo.messages.isNotEmpty()) {
+            triggerPeerTypingIndicator(conversationId, durationMs = 2200L)
+        }
+    }
+
+    fun triggerPeerTypingIndicator(conversationId: String, durationMs: Long = 2400L) {
+        typingJobs[conversationId]?.cancel()
+        typingJobs[conversationId] = viewModelScope.launch {
+            _uiState.update { state ->
+                state.copy(
+                    conversations = state.conversations.map { c ->
+                        if (c.id == conversationId) c.copy(isPeerTyping = true) else c
+                    }
+                )
+            }
+            delay(durationMs)
+            _uiState.update { state ->
+                state.copy(
+                    conversations = state.conversations.map { c ->
+                        if (c.id == conversationId) c.copy(isPeerTyping = false) else c
+                    }
+                )
+            }
         }
     }
 
@@ -1358,6 +1579,182 @@ class FlexViewModel(application: Application) : AndroidViewModel(application) {
                 persistAllToCache()
             }
         }
+        return true
+    }
+
+    fun getVideoDurationSeconds(uri: Uri): Int {
+        return runCatching {
+            val retriever = MediaMetadataRetriever()
+            try {
+                retriever.setDataSource(getApplication<Application>(), uri)
+                val durationMs = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)
+                    ?.toLongOrNull() ?: 0L
+                ((durationMs + 500L) / 1000L).toInt()
+            } finally {
+                retriever.release()
+            }
+        }.getOrDefault(0)
+    }
+
+    fun publishMediaPost(
+        description: String,
+        topic: String?,
+        editedPhotos: List<EditedPhotoItem>,
+        videoUri: Uri?,
+        videoDurationSeconds: Int,
+        settings: VideoPostSettings
+    ): Boolean {
+        val user = _uiState.value.currentUser ?: run {
+            requireAuth("Sign in or create an account before posting on Flex.")
+            return false
+        }
+        if (editedPhotos.size > 10) {
+            showSnackbar("You can attach up to 10 photos per post.")
+            return false
+        }
+        if (videoUri != null && videoDurationSeconds > 30) {
+            showSnackbar("Videos must be 30 seconds or shorter.")
+            return false
+        }
+        val cleanDesc = description.trim()
+        if (cleanDesc.isEmpty() && editedPhotos.isEmpty() && videoUri == null) {
+            showSnackbar("Add a description, photo, or 30-second video to post.")
+            return false
+        }
+        val postId = "p_${UUID.randomUUID().toString().take(8)}"
+        val now = System.currentTimeMillis()
+        val firstPhoto = editedPhotos.firstOrNull()?.uriString
+        val newPost = FlexPost(
+            id = postId,
+            authorId = user.id,
+            authorName = user.displayName,
+            authorHandle = user.handle,
+            authorAvatarRes = user.avatarRes,
+            authorAvatarUriString = user.avatarUriString,
+            authorInitials = user.avatarInitials,
+            authorColorIndex = user.avatarColorIndex,
+            authorVerified = user.isVerified,
+            content = cleanDesc.ifBlank { if (videoUri != null) "Shared a new video" else "Shared photos" },
+            timestampLabel = "now",
+            createdAtMillis = now,
+            topic = topic?.takeIf { it != "All" },
+            mediaUriString = firstPhoto,
+            mediaUriStrings = editedPhotos.map { it.uriString },
+            editedPhotos = editedPhotos,
+            videoUriString = videoUri?.toString(),
+            videoDurationSeconds = if (videoUri != null) videoDurationSeconds.coerceIn(1, 30) else 0,
+            authorLikesVisibility = user.privacy.likesVisibility,
+            postPrivacy = settings.privacy,
+            allowCollaboration = settings.allowCollaboration,
+            collaboratorHandle = settings.collaboratorHandle.trim().removePrefix("@").ifBlank { null },
+            allowAds = settings.allowAds,
+            paidPartnership = settings.paidPartnershipDisclosure
+        )
+        _uiState.update { state ->
+            state.copy(
+                posts = listOf(newPost) + state.posts,
+                snackbarMessage = if (videoUri != null) "Video post published!" else "Media post published!"
+            )
+        }
+        persistAllToCache()
+
+        viewModelScope.launch {
+            if (ServiceConfig.isSupabaseConfigured) {
+                remote.upsertProfile(user)
+                var uploadedFirstUrl: String? = null
+                if (firstPhoto != null) {
+                    val saved = copyPickedImageToInternal(Uri.parse(firstPhoto), prefix = "post", maxDimension = 1280)
+                    if (saved != null) {
+                        val bytes = runCatching { File(saved.path).readBytes() }.getOrNull()
+                        if (bytes != null) {
+                            uploadedFirstUrl = remote.uploadProfileImage("post-media", bytes, saved.contentType).getOrNull()
+                        }
+                    }
+                }
+                val createdId = remote.insertPost(newPost.content, newPost.topic, null, uploadedFirstUrl).getOrNull()
+                if (!createdId.isNullOrBlank()) {
+                    _uiState.update { state ->
+                        state.copy(
+                            posts = state.posts.map { p ->
+                                if (p.id == postId) p.copy(id = createdId, mediaUriString = uploadedFirstUrl ?: p.mediaUriString) else p
+                            }
+                        )
+                    }
+                    persistAllToCache()
+                }
+            }
+        }
+        return true
+    }
+
+    fun updateSocialLink(platform: SocialPlatform, value: String) {
+        val current = _uiState.value.currentUser ?: return
+        val clean = value.trim()
+        val nextLinks = current.socialLinks.toMutableMap()
+        if (clean.isBlank()) nextLinks.remove(platform) else nextLinks[platform] = clean
+        val updated = current.copy(socialLinks = nextLinks)
+        applyUserUpdate(updated)
+        showSnackbar(if (clean.isBlank()) "${platform.label} link removed" else "${platform.label} link saved")
+    }
+
+    fun openStoryViewer(authorId: String) {
+        val authorStories = _uiState.value.storiesForAuthor(authorId)
+        if (authorStories.isEmpty()) return
+        _uiState.update { it.copy(activeStoryViewerAuthorId = authorId) }
+    }
+
+    fun closeStoryViewer() {
+        _uiState.update { it.copy(activeStoryViewerAuthorId = null) }
+    }
+
+    fun markStoryViewed(storyId: String) {
+        _uiState.update { it.copy(viewedStoryIds = it.viewedStoryIds + storyId) }
+    }
+
+    fun addStory(caption: String, mediaUri: Uri?, backgroundColorIndex: Int = 0): Boolean {
+        val user = _uiState.value.currentUser ?: run {
+            requireAuth("Sign in to share a story on Flex.")
+            return false
+        }
+        val cleanCaption = caption.trim()
+        if (cleanCaption.isEmpty() && mediaUri == null) return false
+        val newStory = StoryItem(
+            id = "st_${UUID.randomUUID().toString().take(8)}",
+            authorId = user.id,
+            authorName = user.displayName,
+            authorHandle = user.handle,
+            authorInitials = user.avatarInitials,
+            authorColorIndex = user.avatarColorIndex,
+            authorAvatarRes = user.avatarRes,
+            authorAvatarUriString = user.avatarUriString,
+            caption = cleanCaption.ifBlank { "New story" },
+            backgroundColorIndex = backgroundColorIndex,
+            mediaUriString = mediaUri?.toString(),
+            timestampLabel = "now",
+            createdAtMillis = System.currentTimeMillis()
+        )
+        val activity = FriendActivityItem(
+            id = "fa_${UUID.randomUUID().toString().take(8)}",
+            friendId = user.id,
+            friendName = user.displayName,
+            friendHandle = user.handle,
+            friendInitials = user.avatarInitials,
+            friendColorIndex = user.avatarColorIndex,
+            friendAvatarRes = user.avatarRes,
+            friendAvatarUriString = user.avatarUriString,
+            type = FriendActivityType.STORY,
+            previewText = newStory.caption,
+            timestampLabel = "now",
+            targetStoryId = newStory.id
+        )
+        _uiState.update { state ->
+            state.copy(
+                stories = listOf(newStory) + state.stories,
+                friendActivities = listOf(activity) + state.friendActivities,
+                snackbarMessage = "Story shared!"
+            )
+        }
+        persistAllToCache()
         return true
     }
 

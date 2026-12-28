@@ -20,7 +20,14 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
+import com.example.ui.screens.filterColorFilter
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.BookmarkBorder
 import androidx.compose.material.icons.outlined.ChatBubbleOutline
@@ -82,6 +89,10 @@ fun FlexPostCard(
     isAlreadyBlocked: Boolean,
     showThreadConnectorBelow: Boolean = false,
     compact: Boolean = false,
+    hasActiveStory: Boolean = false,
+    storyViewed: Boolean = false,
+    repostedByLabel: String? = null,
+    onAuthorClick: (() -> Unit)? = null,
     onPostClick: () -> Unit,
     onLikeClick: () -> Unit,
     onReplyClick: () -> Unit,
@@ -105,6 +116,26 @@ fun FlexPostCard(
             .padding(horizontal = 16.dp)
             .padding(top = verticalPad, bottom = if (showThreadConnectorBelow) 4.dp else verticalPad)
     ) {
+        if (!repostedByLabel.isNullOrBlank()) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                modifier = Modifier.padding(start = 32.dp, bottom = 6.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Repeat,
+                    contentDescription = null,
+                    tint = FlexThemeTokens.colors.repostEmerald,
+                    modifier = Modifier.size(14.dp)
+                )
+                Text(
+                    text = repostedByLabel,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = FlexThemeTokens.colors.mutedText,
+                    fontWeight = FontWeight.Medium
+                )
+            }
+        }
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -115,13 +146,21 @@ fun FlexPostCard(
                 horizontalAlignment = Alignment.CenterHorizontally,
                 modifier = Modifier.width(44.dp)
             ) {
-                FlexAvatar(
-                    avatarRes = post.authorAvatarRes,
-                    initials = post.authorInitials,
-                    colorIndex = post.authorColorIndex,
-                    size = 40.dp,
-                    avatarUriString = post.authorAvatarUriString
-                )
+                Box(
+                    modifier = Modifier
+                        .clickable(enabled = onAuthorClick != null) { onAuthorClick?.invoke() }
+                        .testTag("post_avatar_${post.id}")
+                ) {
+                    FlexAvatar(
+                        avatarRes = post.authorAvatarRes,
+                        initials = post.authorInitials,
+                        colorIndex = post.authorColorIndex,
+                        size = 40.dp,
+                        avatarUriString = post.authorAvatarUriString,
+                        hasActiveStory = hasActiveStory,
+                        storyViewed = storyViewed
+                    )
+                }
                 if (showThreadConnectorBelow) {
                     Spacer(modifier = Modifier.height(6.dp))
                     Box(
@@ -145,7 +184,9 @@ fun FlexPostCard(
                 ) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
-                        modifier = Modifier.weight(1f),
+                        modifier = Modifier
+                            .weight(1f)
+                            .clickable(enabled = onAuthorClick != null) { onAuthorClick?.invoke() },
                         horizontalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
                         Text(
@@ -268,34 +309,219 @@ fun FlexPostCard(
                     color = MaterialTheme.colorScheme.onSurface
                 )
 
-                // Attached drawable or picked photo URI
-                if (post.mediaResId != null) {
+                // Paid partnership / collaborator disclosure badges
+                if (post.paidPartnership || !post.collaboratorHandle.isNullOrBlank()) {
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        modifier = Modifier.padding(bottom = 4.dp)
+                    ) {
+                        if (post.paidPartnership) {
+                            Surface(
+                                color = MaterialTheme.colorScheme.secondaryContainer,
+                                shape = RoundedCornerShape(6.dp)
+                            ) {
+                                Text(
+                                    text = "Paid partnership",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                )
+                            }
+                        }
+                        if (!post.collaboratorHandle.isNullOrBlank()) {
+                            Surface(
+                                color = MaterialTheme.colorScheme.primaryContainer,
+                                shape = RoundedCornerShape(6.dp)
+                            ) {
+                                Text(
+                                    text = "with @${post.collaboratorHandle}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                )
+                            }
+                        }
+                    }
+                }
+
+                // Attached drawable, multi-photo carousel, video badge, or single photo URI
+                if (post.editedPhotos.size > 1) {
+                    Spacer(modifier = Modifier.height(10.dp))
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        itemsIndexed(post.editedPhotos, key = { _, ep -> ep.id }) { idx, ep ->
+                            Box(
+                                modifier = Modifier
+                                    .width(210.dp)
+                                    .aspectRatio(4f / 3f)
+                                    .clip(RoundedCornerShape(14.dp))
+                                    .background(MaterialTheme.colorScheme.surfaceVariant)
+                            ) {
+                                AsyncImage(
+                                    model = ep.uriString,
+                                    contentDescription = "Photo ${idx + 1}",
+                                    contentScale = ContentScale.Crop,
+                                    colorFilter = filterColorFilter(ep.filterName),
+                                    modifier = Modifier
+                                        .matchParentSize()
+                                        .graphicsLayer { rotationZ = ep.rotationDegrees.toFloat() }
+                                )
+                                if (ep.gifBadge != null) {
+                                    Surface(
+                                        color = MaterialTheme.colorScheme.primary,
+                                        shape = RoundedCornerShape(6.dp),
+                                        modifier = Modifier.align(Alignment.TopStart).padding(8.dp)
+                                    ) {
+                                        Text(
+                                            text = ep.gifBadge,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onPrimary,
+                                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                        )
+                                    }
+                                }
+                                if (ep.stickers.isNotEmpty()) {
+                                    Text(
+                                        text = ep.stickers.joinToString(" "),
+                                        modifier = Modifier.align(Alignment.Center)
+                                    )
+                                }
+                                if (ep.overlayText.isNotBlank()) {
+                                    Box(
+                                        modifier = Modifier
+                                            .align(Alignment.BottomCenter)
+                                            .padding(8.dp)
+                                            .clip(RoundedCornerShape(8.dp))
+                                            .background(Color.Black.copy(alpha = 0.55f))
+                                            .padding(horizontal = 8.dp, vertical = 3.dp)
+                                    ) {
+                                        Text(
+                                            text = ep.overlayText,
+                                            style = MaterialTheme.typography.labelMedium,
+                                            color = Color.White,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                } else if (post.mediaResId != null) {
                     Spacer(modifier = Modifier.height(10.dp))
                     val previewPainter = if (LocalInspectionMode.current) painterResource(post.mediaResId) else null
-                    AsyncImage(
-                        model = post.mediaResId,
-                        contentDescription = stringResource(R.string.cd_post_image),
-                        placeholder = previewPainter,
-                        error = previewPainter,
-                        contentScale = ContentScale.Crop,
+                    Box(
                         modifier = Modifier
                             .fillMaxWidth()
                             .aspectRatio(16f / 9f)
                             .clip(RoundedCornerShape(14.dp))
                             .background(MaterialTheme.colorScheme.surfaceVariant)
-                    )
+                    ) {
+                        AsyncImage(
+                            model = post.mediaResId,
+                            contentDescription = stringResource(R.string.cd_post_image),
+                            placeholder = previewPainter,
+                            error = previewPainter,
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier.matchParentSize()
+                        )
+                        if (post.videoDurationSeconds > 0) {
+                            VideoDurationBadge(
+                                durationSeconds = post.videoDurationSeconds,
+                                modifier = Modifier.align(Alignment.BottomEnd).padding(10.dp)
+                            )
+                        }
+                    }
                 } else if (!post.mediaUriString.isNullOrBlank()) {
+                    val edited = post.editedPhotos.firstOrNull()
                     Spacer(modifier = Modifier.height(10.dp))
-                    AsyncImage(
-                        model = post.mediaUriString,
-                        contentDescription = stringResource(R.string.cd_post_image),
-                        contentScale = ContentScale.Crop,
+                    Box(
                         modifier = Modifier
                             .fillMaxWidth()
                             .aspectRatio(16f / 9f)
                             .clip(RoundedCornerShape(14.dp))
                             .background(MaterialTheme.colorScheme.surfaceVariant)
-                    )
+                    ) {
+                        AsyncImage(
+                            model = post.mediaUriString,
+                            contentDescription = stringResource(R.string.cd_post_image),
+                            contentScale = ContentScale.Crop,
+                            colorFilter = edited?.let { filterColorFilter(it.filterName) },
+                            modifier = Modifier
+                                .matchParentSize()
+                                .graphicsLayer { rotationZ = (edited?.rotationDegrees ?: 0).toFloat() }
+                        )
+                        if (edited?.gifBadge != null) {
+                            Surface(
+                                color = MaterialTheme.colorScheme.primary,
+                                shape = RoundedCornerShape(6.dp),
+                                modifier = Modifier.align(Alignment.TopStart).padding(10.dp)
+                            ) {
+                                Text(
+                                    text = edited.gifBadge,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onPrimary,
+                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                )
+                            }
+                        }
+                        if (!edited?.stickers.isNullOrEmpty()) {
+                            Text(
+                                text = edited!!.stickers.joinToString(" "),
+                                modifier = Modifier.align(Alignment.Center)
+                            )
+                        }
+                        if (!edited?.overlayText.isNullOrBlank()) {
+                            Box(
+                                modifier = Modifier
+                                    .align(Alignment.BottomCenter)
+                                    .padding(10.dp)
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(Color.Black.copy(alpha = 0.55f))
+                                    .padding(horizontal = 10.dp, vertical = 4.dp)
+                            ) {
+                                Text(
+                                    text = edited!!.overlayText,
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = Color.White
+                                )
+                            }
+                        }
+                        if (post.videoDurationSeconds > 0) {
+                            VideoDurationBadge(
+                                durationSeconds = post.videoDurationSeconds,
+                                modifier = Modifier.align(Alignment.BottomEnd).padding(10.dp)
+                            )
+                        }
+                    }
+                } else if (!post.videoUriString.isNullOrBlank()) {
+                    Spacer(modifier = Modifier.height(10.dp))
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .aspectRatio(16f / 9f)
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(Color(0xFF111827)),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(52.dp)
+                                .clip(CircleShape)
+                                .background(Color.White.copy(alpha = 0.22f)),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.PlayArrow,
+                                contentDescription = "Video attachment",
+                                tint = Color.White,
+                                modifier = Modifier.size(30.dp)
+                            )
+                        }
+                        VideoDurationBadge(
+                            durationSeconds = post.videoDurationSeconds.coerceAtLeast(1),
+                            modifier = Modifier.align(Alignment.BottomEnd).padding(10.dp)
+                        )
+                    }
                 }
 
                 // Interactive poll
@@ -371,6 +597,35 @@ fun FlexPostCard(
                     }
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun VideoDurationBadge(durationSeconds: Int, modifier: Modifier = Modifier) {
+    val mins = durationSeconds / 60
+    val secs = durationSeconds % 60
+    Surface(
+        color = Color.Black.copy(alpha = 0.7f),
+        shape = RoundedCornerShape(999.dp),
+        modifier = modifier
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(3.dp)
+        ) {
+            Icon(
+                imageVector = Icons.Rounded.PlayArrow,
+                contentDescription = null,
+                tint = Color.White,
+                modifier = Modifier.size(13.dp)
+            )
+            Text(
+                text = "%d:%02d".format(mins, secs),
+                style = MaterialTheme.typography.labelSmall,
+                color = Color.White
+            )
         }
     }
 }

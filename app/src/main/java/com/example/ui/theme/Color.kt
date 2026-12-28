@@ -39,3 +39,15 @@ val AvatarPalette = listOf(
     Color(0xFFBE123C),
     Color(0xFF9A3412)
 )
+
+// Expressive Login Screen Palette
+val FlexLoginCobalt = Color(0xFF2A1FD6)
+val FlexLoginCobaltGlow = Color(0xFF6A5CFF)
+val FlexLoginLime = Color(0xFFD4FF3A)
+val FlexLoginPink = Color(0xFFFF5DA2)
+val FlexLoginInk = Color(0xFF12103A)
+val FlexLoginCardWhite = Color(0xFFFFFFFF)
+val FlexLoginInputBorder = Color(0xFFC9C7E0)
+val FlexLoginMuted = Color(0xFF6B688A)
+val FlexLoginHeroWhite = Color(0xFFFFFFFF)
+

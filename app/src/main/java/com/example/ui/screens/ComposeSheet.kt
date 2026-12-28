@@ -24,6 +24,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.AddPhotoAlternate
 import androidx.compose.material.icons.outlined.Poll
+import androidx.compose.material.icons.outlined.Videocam
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material3.Button
@@ -58,7 +59,6 @@ import com.example.data.model.UserProfile
 import com.example.data.repository.FlexStarterData
 import com.example.ui.components.FlexAvatar
 import com.example.ui.components.HairlineDivider
-import com.example.ui.components.VersionFooter
 import com.example.ui.theme.FlexThemeTokens
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -67,6 +67,7 @@ fun ComposeThreadSheet(
     currentUser: UserProfile,
     quotedPost: FlexPost?,
     onDismiss: () -> Unit,
+    onOpenVideoComposer: () -> Unit,
     onPublish: (
         parts: List<String>,
         topic: String?,
@@ -343,6 +344,16 @@ fun ComposeThreadSheet(
                     )
                 }
                 IconButton(
+                    onClick = onOpenVideoComposer,
+                    modifier = Modifier.testTag("compose_video_studio_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.Videocam,
+                        contentDescription = "Open video & multi-photo composer",
+                        tint = MaterialTheme.colorScheme.primary
+                    )
+                }
+                IconButton(
                     onClick = { showPoll = !showPoll },
                     modifier = Modifier.testTag("compose_poll_button")
                 ) {
@@ -363,8 +374,6 @@ fun ComposeThreadSheet(
                     }
                 }
             }
-
-            VersionFooter()
         }
     }
 }

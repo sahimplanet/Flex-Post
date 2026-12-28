@@ -1,6 +1,11 @@
 package com.example.ui.screens
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -41,7 +46,9 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
@@ -53,7 +60,6 @@ import com.example.data.model.FlexUiState
 import com.example.ui.components.FlexAvatar
 import com.example.ui.components.HairlineDivider
 import com.example.ui.components.VerifiedBadge
-import com.example.ui.components.VersionFooter
 import com.example.ui.theme.FlexThemeTokens
 
 private enum class InboxTab(val label: String) {
@@ -61,10 +67,13 @@ private enum class InboxTab(val label: String) {
     ACTIVITY("Activity")
 }
 
+private val ActiveGreen = Color(0xFF16A34A)
+
 @Composable
 fun InboxScreen(
     state: FlexUiState,
     onOpenSettings: () -> Unit,
+    onOpenProfile: (String) -> Unit,
     onMarkAllActivityRead: () -> Unit,
     onOpenConversation: (String) -> Unit,
     onSendMessage: (String, String) -> Unit,
@@ -79,6 +88,7 @@ fun InboxScreen(
             conversation = activeConversation,
             isSignedIn = state.isSignedIn,
             onBack = { activeConversationId = null },
+            onOpenProfile = { onOpenProfile(activeConversation.peerId) },
             onSend = { text -> onSendMessage(activeConversation.id, text) },
             modifier = modifier
         )
@@ -151,27 +161,48 @@ fun InboxScreen(
                                 .testTag("conversation_row_${convo.id}"),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            FlexAvatar(
-                                avatarRes = null,
-                                initials = convo.peerInitials,
-                                colorIndex = convo.peerColorIndex,
-                                size = 46.dp
-                            )
+                            Box {
+                                FlexAvatar(
+                                    avatarRes = null,
+                                    initials = convo.peerInitials,
+                                    colorIndex = convo.peerColorIndex,
+                                    size = 46.dp,
+                                    hasActiveStory = state.hasActiveStory(convo.peerId),
+                                    storyViewed = !state.hasUnviewedStory(convo.peerId)
+                                )
+                                if (convo.isActive) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(13.dp)
+                                            .align(Alignment.BottomEnd)
+                                            .clip(CircleShape)
+                                            .background(MaterialTheme.colorScheme.background)
+                                            .padding(2.dp)
+                                            .clip(CircleShape)
+                                            .background(ActiveGreen)
+                                    )
+                                }
+                            }
                             Spacer(modifier = Modifier.width(12.dp))
                             Column(modifier = Modifier.weight(1f)) {
                                 Row(
                                     verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                    horizontalArrangement = Arrangement.spacedBy(5.dp)
                                 ) {
                                     Text(convo.peerName, style = MaterialTheme.typography.titleSmall)
                                     if (convo.peerVerified) VerifiedBadge(size = 14.dp)
-                                    Text(
-                                        "@${convo.peerHandle}",
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = FlexThemeTokens.colors.mutedText
-                                    )
+                                    if (convo.isActive) {
+                                        ActiveStatusBadge()
+                                    }
                                 }
-                                if (lastMsg != null) {
+                                if (convo.isPeerTyping) {
+                                    Text(
+                                        text = "typing...",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.primary,
+                                        fontWeight = FontWeight.Medium
+                                    )
+                                } else if (lastMsg != null) {
                                     Text(
                                         text = lastMsg.text,
                                         style = MaterialTheme.typography.bodySmall,
@@ -202,9 +233,6 @@ fun InboxScreen(
                         }
                         HairlineDivider()
                     }
-                    item(key = "inbox_messages_footer") {
-                        VersionFooter()
-                    }
                 }
             }
 
@@ -220,10 +248,96 @@ fun InboxScreen(
 }
 
 @Composable
+private fun ActiveStatusBadge() {
+    Surface(
+        color = ActiveGreen.copy(alpha = 0.14f),
+        shape = RoundedCornerShape(999.dp)
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(6.dp)
+                    .clip(CircleShape)
+                    .background(ActiveGreen)
+            )
+            Text(
+                text = "Active",
+                style = MaterialTheme.typography.labelSmall,
+                color = ActiveGreen,
+                fontWeight = FontWeight.SemiBold
+            )
+        }
+    }
+}
+
+@Composable
+private fun TypingIndicatorBubble(peerName: String) {
+    val transition = rememberInfiniteTransition(label = "typing_dots")
+    val alpha1 by transition.animateFloat(
+        initialValue = 0.3f,
+        targetValue = 1f,
+        animationSpec = infiniteRepeatable(tween(600), RepeatMode.Reverse),
+        label = "dot1"
+    )
+    val alpha2 by transition.animateFloat(
+        initialValue = 1f,
+        targetValue = 0.3f,
+        animationSpec = infiniteRepeatable(tween(600, delayMillis = 150), RepeatMode.Reverse),
+        label = "dot2"
+    )
+    val alpha3 by transition.animateFloat(
+        initialValue = 0.3f,
+        targetValue = 1f,
+        animationSpec = infiniteRepeatable(tween(600, delayMillis = 300), RepeatMode.Reverse),
+        label = "dot3"
+    )
+
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("chat_typing_indicator"),
+        horizontalArrangement = Arrangement.Start
+    ) {
+        Surface(
+            shape = RoundedCornerShape(topStart = 18.dp, topEnd = 18.dp, bottomStart = 4.dp, bottomEnd = 18.dp),
+            color = MaterialTheme.colorScheme.surfaceVariant
+        ) {
+            Row(
+                modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    listOf(alpha1, alpha2, alpha3).forEach { a ->
+                        Box(
+                            modifier = Modifier
+                                .size(7.dp)
+                                .alpha(a)
+                                .clip(CircleShape)
+                                .background(MaterialTheme.colorScheme.primary)
+                        )
+                    }
+                }
+                Text(
+                    text = "$peerName is typing...",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = FlexThemeTokens.colors.mutedText
+                )
+            }
+        }
+    }
+}
+
+@Composable
 private fun ChatDetailPane(
     conversation: Conversation,
     isSignedIn: Boolean,
     onBack: () -> Unit,
+    onOpenProfile: () -> Unit,
     onSend: (String) -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -245,26 +359,35 @@ private fun ChatDetailPane(
             IconButton(onClick = onBack) {
                 Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = stringResource(R.string.cd_back))
             }
-            FlexAvatar(
-                avatarRes = null,
-                initials = conversation.peerInitials,
-                colorIndex = conversation.peerColorIndex,
-                size = 36.dp
-            )
-            Spacer(modifier = Modifier.width(10.dp))
-            Column {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp)
-                ) {
-                    Text(conversation.peerName, style = MaterialTheme.typography.titleSmall)
-                    if (conversation.peerVerified) VerifiedBadge(size = 13.dp)
-                }
-                Text(
-                    "@${conversation.peerHandle}",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = FlexThemeTokens.colors.mutedText
+            Row(
+                modifier = Modifier
+                    .weight(1f)
+                    .clickable(onClick = onOpenProfile)
+                    .padding(vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                FlexAvatar(
+                    avatarRes = null,
+                    initials = conversation.peerInitials,
+                    colorIndex = conversation.peerColorIndex,
+                    size = 36.dp
                 )
+                Spacer(modifier = Modifier.width(10.dp))
+                Column {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                    ) {
+                        Text(conversation.peerName, style = MaterialTheme.typography.titleSmall)
+                        if (conversation.peerVerified) VerifiedBadge(size = 13.dp)
+                        if (conversation.isActive) ActiveStatusBadge()
+                    }
+                    Text(
+                        text = if (conversation.isPeerTyping) "typing..." else "@${conversation.peerHandle}",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = if (conversation.isPeerTyping) MaterialTheme.colorScheme.primary else FlexThemeTokens.colors.mutedText
+                    )
+                }
             }
         }
         HairlineDivider()
@@ -310,8 +433,11 @@ private fun ChatDetailPane(
                     }
                 }
             }
-            item(key = "chat_version_footer") {
-                VersionFooter()
+
+            if (conversation.isPeerTyping) {
+                item(key = "typing_indicator") {
+                    TypingIndicatorBubble(peerName = conversation.peerName.substringBefore(" "))
+                }
             }
         }
 

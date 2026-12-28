@@ -70,6 +70,80 @@ data class AppPreferences(
     val mailchimpOptedIn: Boolean = false
 )
 
+enum class SocialPlatform(val label: String, val placeholder: String, val urlPrefix: String) {
+    INSTAGRAM("Instagram", "@username", "https://instagram.com/"),
+    X_TWITTER("X", "@username", "https://x.com/"),
+    YOUTUBE("YouTube", "@channel", "https://youtube.com/@"),
+    TIKTOK("TikTok", "@username", "https://tiktok.com/@"),
+    LINKEDIN("LinkedIn", "username", "https://linkedin.com/in/"),
+    GITHUB("GitHub", "username", "https://github.com/"),
+    FACEBOOK("Facebook", "username", "https://facebook.com/");
+
+    fun resolveUrl(raw: String): String {
+        val trimmed = raw.trim()
+        if (trimmed.startsWith("http://") || trimmed.startsWith("https://")) return trimmed
+        val handle = trimmed.removePrefix("@")
+        return urlPrefix + handle
+    }
+}
+
+enum class FriendActivityType(val label: String) {
+    COMMENT("Commented"),
+    STORY("Added a story"),
+    VIDEO_REPOST("Reposted a video")
+}
+
+data class FriendActivityItem(
+    val id: String,
+    val friendId: String,
+    val friendName: String,
+    val friendHandle: String,
+    val friendInitials: String,
+    val friendColorIndex: Int,
+    @DrawableRes val friendAvatarRes: Int? = null,
+    val friendAvatarUriString: String? = null,
+    val type: FriendActivityType,
+    val previewText: String,
+    val timestampLabel: String,
+    val targetPostId: String? = null,
+    val targetStoryId: String? = null
+)
+
+data class StoryItem(
+    val id: String,
+    val authorId: String,
+    val authorName: String,
+    val authorHandle: String,
+    val authorInitials: String,
+    val authorColorIndex: Int,
+    @DrawableRes val authorAvatarRes: Int? = null,
+    val authorAvatarUriString: String? = null,
+    val caption: String,
+    val backgroundColorIndex: Int = 0,
+    val mediaUriString: String? = null,
+    val timestampLabel: String,
+    val createdAtMillis: Long = System.currentTimeMillis()
+)
+
+data class EditedPhotoItem(
+    val id: String,
+    val uriString: String,
+    val filterName: String = "Original",
+    val overlayText: String = "",
+    val textColorIndex: Int = 0,
+    val stickers: List<String> = emptyList(),
+    val gifBadge: String? = null,
+    val rotationDegrees: Int = 0
+)
+
+data class VideoPostSettings(
+    val privacy: VisibilityScope = VisibilityScope.EVERYONE,
+    val allowCollaboration: Boolean = true,
+    val collaboratorHandle: String = "",
+    val allowAds: Boolean = false,
+    val paidPartnershipDisclosure: Boolean = false
+)
+
 data class UserProfile(
     val id: String,
     val handle: String,
@@ -88,7 +162,10 @@ data class UserProfile(
     val followersCount: Int = 0,
     val followingCount: Int = 0,
     val privacy: PrivacySettings = PrivacySettings(),
-    val authProvider: AuthProvider = AuthProvider.EMAIL
+    val authProvider: AuthProvider = AuthProvider.EMAIL,
+    val socialLinks: Map<SocialPlatform, String> = emptyMap(),
+    val isActive: Boolean = false,
+    val lastActiveLabel: String = ""
 )
 
 data class PollData(
@@ -126,6 +203,10 @@ data class FlexPost(
     val topic: String? = null,
     @DrawableRes val mediaResId: Int? = null,
     val mediaUriString: String? = null,
+    val mediaUriStrings: List<String> = emptyList(),
+    val editedPhotos: List<EditedPhotoItem> = emptyList(),
+    val videoUriString: String? = null,
+    val videoDurationSeconds: Int = 0,
     val quotedPost: QuotedPost? = null,
     val poll: PollData? = null,
     val baseLikesCount: Int = 0,
@@ -133,7 +214,14 @@ data class FlexPost(
     val baseRepliesCount: Int = 0,
     val threadPosition: Int? = null,
     val threadTotal: Int? = null,
-    val authorLikesVisibility: VisibilityScope = VisibilityScope.EVERYONE
+    val authorLikesVisibility: VisibilityScope = VisibilityScope.EVERYONE,
+    val postPrivacy: VisibilityScope = VisibilityScope.EVERYONE,
+    val allowCollaboration: Boolean = false,
+    val collaboratorHandle: String? = null,
+    val allowAds: Boolean = false,
+    val paidPartnership: Boolean = false,
+    val repostedByFriendId: String? = null,
+    val repostedByFriendName: String? = null
 )
 
 data class BlockedUserEntry(
@@ -178,8 +266,10 @@ data class CustomFeedTab(
     val id: String,
     val label: String,
     val topicFilter: String? = null,
+    val keywords: List<String> = emptyList(),
     val isBuiltIn: Boolean = false,
-    val isSparkle: Boolean = false
+    val isSparkle: Boolean = false,
+    val isAiGenerated: Boolean = false
 )
 
 data class DirectMessage(
@@ -199,7 +289,10 @@ data class Conversation(
     val peerColorIndex: Int,
     val peerVerified: Boolean = false,
     val messages: List<DirectMessage> = emptyList(),
-    val unreadCount: Int = 0
+    val unreadCount: Int = 0,
+    val isActive: Boolean = false,
+    val lastActiveLabel: String = "",
+    val isPeerTyping: Boolean = false
 )
 
 data class AuthPromptState(
@@ -262,12 +355,14 @@ data class FlexUiState(
     val blockedUsers: List<BlockedUserEntry> = emptyList(),
     val reports: List<ReportEntry> = emptyList(),
     val activityItems: List<ActivityItem> = emptyList(),
+    val friendActivities: List<FriendActivityItem> = emptyList(),
+    val stories: List<StoryItem> = emptyList(),
+    val viewedStoryIds: Set<String> = emptySet(),
     val conversations: List<Conversation> = emptyList(),
     val trendingTopics: List<TrendingTopic> = emptyList(),
     val customFeedTabs: List<CustomFeedTab> = listOf(
         CustomFeedTab("tab_for_you", "For You", isBuiltIn = true),
-        CustomFeedTab("tab_following", "Following", isBuiltIn = true),
-        CustomFeedTab("tab_art", "Art", topicFilter = "Art", isSparkle = true)
+        CustomFeedTab("tab_following", "Following", isBuiltIn = true)
     ),
     val selectedCustomTabId: String = "tab_for_you",
     val selectedFeedTab: FeedTab = FeedTab.FOR_YOU,
@@ -283,6 +378,7 @@ data class FlexUiState(
     val reportTargetPost: FlexPost? = null,
     val quoteTargetPost: FlexPost? = null,
     val viewingProfileId: String? = null,
+    val activeStoryViewerAuthorId: String? = null,
     val snackbarMessage: String? = null,
     val isSyncing: Boolean = false
 ) {
@@ -293,6 +389,16 @@ data class FlexUiState(
 
     val mutualFriendIds: Set<String>
         get() = followingUserIds.intersect(followerUserIds) - blockedUserIds
+
+    fun storiesForAuthor(authorId: String): List<StoryItem> =
+        stories.filter { it.authorId == authorId && it.authorId !in blockedUserIds }
+            .sortedBy { it.createdAtMillis }
+
+    fun hasActiveStory(authorId: String): Boolean =
+        stories.any { it.authorId == authorId && it.authorId !in blockedUserIds }
+
+    fun hasUnviewedStory(authorId: String): Boolean =
+        stories.any { it.authorId == authorId && it.authorId !in blockedUserIds && it.id !in viewedStoryIds }
 
     fun likesCountFor(post: FlexPost): Int {
         // Strict rule: each user (including the author) can add at most +1 like.

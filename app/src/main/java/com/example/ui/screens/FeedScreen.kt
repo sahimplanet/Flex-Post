@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -33,6 +34,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -49,19 +51,21 @@ import com.example.data.model.FlexPost
 import com.example.data.model.FlexUiState
 import com.example.ui.components.FlexPostCard
 import com.example.ui.components.HairlineDivider
-import com.example.ui.components.VersionFooter
 import com.example.ui.theme.FlexThemeTokens
 import com.example.ui.theme.SpaceGroteskFamily
+import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun FeedScreen(
     state: FlexUiState,
     onSelectCustomTab: (CustomFeedTab) -> Unit,
+    onAddAiTabClick: () -> Unit,
     onRefresh: () -> Unit,
     onComposeClick: () -> Unit,
     onSearchClick: () -> Unit,
     onOpenAuth: () -> Unit,
+    onOpenProfile: (String) -> Unit,
     onOpenThread: (FlexPost) -> Unit,
     onLike: (FlexPost) -> Unit,
     onRepost: (FlexPost) -> Unit,
@@ -75,11 +79,17 @@ fun FeedScreen(
     modifier: Modifier = Modifier
 ) {
     val blockedIds = state.blockedUserIds
+    val listState = rememberLazyListState()
+    val scope = rememberCoroutineScope()
+    val activeCustomTab = remember(state.customFeedTabs, state.selectedCustomTabId) {
+        state.customFeedTabs.firstOrNull { it.id == state.selectedCustomTabId }
+    }
 
     val visiblePosts = remember(
         state.posts,
         state.selectedFeedTab,
         state.selectedTopicFilter,
+        activeCustomTab,
         state.followingUserIds,
         state.blockedUsers,
         state.currentUser
@@ -95,9 +105,17 @@ fun FeedScreen(
                 }
             }
             .filter { post ->
-                state.selectedTopicFilter == "All" ||
-                    post.topic.equals(state.selectedTopicFilter, ignoreCase = true) ||
-                    post.content.contains("#${state.selectedTopicFilter}", ignoreCase = true)
+                val filter = state.selectedTopicFilter
+                if (filter == "All") true
+                else {
+                    val keywords = activeCustomTab?.keywords.orEmpty()
+                    post.topic.equals(filter, ignoreCase = true) ||
+                        post.content.contains(filter, ignoreCase = true) ||
+                        keywords.any { kw ->
+                            post.topic.equals(kw, ignoreCase = true) ||
+                                post.content.contains(kw, ignoreCase = true)
+                        }
+                }
             }
             .sortedByDescending { it.createdAtMillis }
     }
@@ -108,6 +126,7 @@ fun FeedScreen(
         modifier = modifier.fillMaxSize()
     ) {
         LazyColumn(
+            state = listState,
             modifier = Modifier.fillMaxSize(),
             contentPadding = PaddingValues(bottom = 100.dp)
         ) {
@@ -143,7 +162,15 @@ fun FeedScreen(
                         fontWeight = FontWeight.Medium,
                         fontSize = 22.sp,
                         color = MaterialTheme.colorScheme.onBackground,
-                        modifier = Modifier.align(Alignment.Center)
+                        modifier = Modifier
+                            .align(Alignment.Center)
+                            .clip(RoundedCornerShape(10.dp))
+                            .clickable {
+                                scope.launch { listState.animateScrollToItem(0) }
+                                onRefresh()
+                            }
+                            .padding(horizontal = 12.dp, vertical = 6.dp)
+                            .testTag("feed_logo_refresh")
                     )
 
                     IconButton(
@@ -162,12 +189,12 @@ fun FeedScreen(
                 }
             }
 
-            // Horizontal feed tabs: For You | Following | ✨ Art (no add-tab plus icon)
+            // Horizontal feed tabs: For You | Following | [+ AI Topic Tab]
             item(key = "custom_feed_tabs") {
                 LazyRow(
                     modifier = Modifier.fillMaxWidth(),
                     contentPadding = PaddingValues(horizontal = 16.dp),
-                    horizontalArrangement = Arrangement.spacedBy(24.dp),
+                    horizontalArrangement = Arrangement.spacedBy(20.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     items(state.customFeedTabs, key = { it.id }) { tab ->
@@ -183,7 +210,7 @@ fun FeedScreen(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(4.dp)
                             ) {
-                                if (tab.isSparkle) {
+                                if (tab.isSparkle || tab.isAiGenerated) {
                                     Icon(
                                         imageVector = Icons.Rounded.AutoAwesome,
                                         contentDescription = null,
@@ -207,6 +234,22 @@ fun FeedScreen(
                                     .height(3.dp)
                                     .clip(RoundedCornerShape(50))
                                     .background(MaterialTheme.colorScheme.primary)
+                            )
+                        }
+                    }
+
+                    item(key = "add_ai_topic_tab") {
+                        IconButton(
+                            onClick = onAddAiTabClick,
+                            modifier = Modifier
+                                .padding(bottom = 4.dp)
+                                .testTag("add_ai_tab_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Add,
+                                contentDescription = "Create custom AI topic tab",
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(22.dp)
                             )
                         }
                     }
@@ -282,6 +325,9 @@ fun FeedScreen(
                         isAlreadyBlocked = state.blockedUserIds.contains(post.authorId),
                         showThreadConnectorBelow = hasSelfContinuation,
                         compact = state.preferences.compactDensity,
+                        hasActiveStory = state.hasActiveStory(post.authorId),
+                        storyViewed = !state.hasUnviewedStory(post.authorId),
+                        onAuthorClick = { onOpenProfile(post.authorId) },
                         onPostClick = { onOpenThread(post) },
                         onLikeClick = { onLike(post) },
                         onReplyClick = { onOpenThread(post) },
@@ -325,10 +371,6 @@ fun FeedScreen(
                     }
                     HairlineDivider()
                 }
-            }
-
-            item(key = "feed_version_footer") {
-                VersionFooter()
             }
         }
     }

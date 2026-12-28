@@ -64,9 +64,11 @@ import coil.memory.MemoryCache
 import com.example.data.model.EditProfileField
 import com.example.data.model.FeedTab
 import com.example.ui.FlexViewModel
+import com.example.ui.screens.AddStoryDialog
 import com.example.ui.screens.AuthSheet
 import com.example.ui.screens.BlockListScreen
 import com.example.ui.screens.ComposeThreadSheet
+import com.example.ui.screens.CreateAiTabDialog
 import com.example.ui.screens.EditProfileFieldScreen
 import com.example.ui.screens.EditProfileScreen
 import com.example.ui.screens.ExploreScreen
@@ -78,7 +80,10 @@ import com.example.ui.screens.ProfileScreen
 import com.example.ui.screens.ReportSheet
 import com.example.ui.screens.ReportsHistoryScreen
 import com.example.ui.screens.SettingsScreen
+import com.example.ui.screens.StoryViewerDialog
 import com.example.ui.screens.ThreadDetailScreen
+import com.example.ui.screens.UserProfilePreviewScreen
+import com.example.ui.screens.VideoComposerScreen
 import com.example.ui.theme.FlexTheme
 import java.io.File
 
@@ -94,6 +99,8 @@ private const val ROUTE_EDIT_PROFILE_FIELD = "edit_profile_field/{field}"
 private const val ROUTE_BLOCK_LIST = "block_list"
 private const val ROUTE_REPORTS = "reports"
 private const val ROUTE_THREAD = "thread/{postId}"
+private const val ROUTE_VIDEO_COMPOSER = "video_composer"
+private const val ROUTE_USER_PROFILE = "user_profile/{userId}"
 
 private data class FlexNavDestination(
     val route: String,
@@ -161,6 +168,8 @@ fun FlexAppRoot(viewModel: FlexViewModel) {
     val currentRoute = backStackEntry?.destination?.route ?: ROUTE_FOR_YOU
     val snackbarHostState = remember { SnackbarHostState() }
     var showComposer by remember { mutableStateOf(false) }
+    var showCreateAiTab by remember { mutableStateOf(false) }
+    var showAddStory by remember { mutableStateOf(false) }
 
     val unreadInboxCount = remember(state.activityItems, state.conversations) {
         state.activityItems.count { it.isUnread } + state.conversations.sumOf { it.unreadCount }
@@ -288,6 +297,7 @@ fun FlexAppRoot(viewModel: FlexViewModel) {
                             FeedScreen(
                                 state = state,
                                 onSelectCustomTab = viewModel::selectCustomTab,
+                                onAddAiTabClick = { showCreateAiTab = true },
                                 onRefresh = viewModel::refreshFeed,
                                 onComposeClick = {
                                     if (viewModel.requireAuth("Sign in or create an account to post on Flex.")) {
@@ -296,6 +306,10 @@ fun FlexAppRoot(viewModel: FlexViewModel) {
                                 },
                                 onSearchClick = { navController.navigate(ROUTE_EXPLORE) },
                                 onOpenAuth = { viewModel.openAuthSheet() },
+                                onOpenProfile = { uid ->
+                                    if (uid == state.currentUser?.id) navigateTopLevel(ROUTE_PROFILE)
+                                    else navController.navigate("user_profile/$uid")
+                                },
                                 onOpenThread = { post -> navController.navigate("thread/${post.id}") },
                                 onLike = viewModel::toggleLike,
                                 onRepost = viewModel::toggleRepost,
@@ -316,6 +330,7 @@ fun FlexAppRoot(viewModel: FlexViewModel) {
                                     selectedCustomTabId = "tab_following"
                                 ),
                                 onSelectCustomTab = viewModel::selectCustomTab,
+                                onAddAiTabClick = { showCreateAiTab = true },
                                 onRefresh = viewModel::refreshFeed,
                                 onComposeClick = {
                                     if (viewModel.requireAuth("Sign in or create an account to post on Flex.")) {
@@ -324,6 +339,10 @@ fun FlexAppRoot(viewModel: FlexViewModel) {
                                 },
                                 onSearchClick = { navController.navigate(ROUTE_EXPLORE) },
                                 onOpenAuth = { viewModel.openAuthSheet() },
+                                onOpenProfile = { uid ->
+                                    if (uid == state.currentUser?.id) navigateTopLevel(ROUTE_PROFILE)
+                                    else navController.navigate("user_profile/$uid")
+                                },
                                 onOpenThread = { post -> navController.navigate("thread/${post.id}") },
                                 onLike = viewModel::toggleLike,
                                 onRepost = viewModel::toggleRepost,
@@ -340,8 +359,12 @@ fun FlexAppRoot(viewModel: FlexViewModel) {
                         composable(ROUTE_FRIENDS) {
                             FriendsScreen(
                                 state = state,
-                                onOpenSettings = { navController.navigate(ROUTE_SETTINGS) },
                                 onToggleFollow = viewModel::toggleFollow,
+                                onOpenProfile = { uid ->
+                                    if (uid == state.currentUser?.id) navigateTopLevel(ROUTE_PROFILE)
+                                    else navController.navigate("user_profile/$uid")
+                                },
+                                onOpenStory = viewModel::openStoryViewer,
                                 onOpenThread = { post -> navController.navigate("thread/${post.id}") },
                                 onLike = viewModel::toggleLike,
                                 onRepost = viewModel::toggleRepost,
@@ -359,6 +382,10 @@ fun FlexAppRoot(viewModel: FlexViewModel) {
                             InboxScreen(
                                 state = state,
                                 onOpenSettings = { navController.navigate(ROUTE_SETTINGS) },
+                                onOpenProfile = { uid ->
+                                    if (uid == state.currentUser?.id) navigateTopLevel(ROUTE_PROFILE)
+                                    else navController.navigate("user_profile/$uid")
+                                },
                                 onMarkAllActivityRead = viewModel::markAllActivityRead,
                                 onOpenConversation = viewModel::markConversationRead,
                                 onSendMessage = viewModel::sendDirectMessage
@@ -370,6 +397,10 @@ fun FlexAppRoot(viewModel: FlexViewModel) {
                                 state = state,
                                 onSearchChange = viewModel::updateSearchQuery,
                                 onToggleFollow = viewModel::toggleFollow,
+                                onOpenProfile = { uid ->
+                                    if (uid == state.currentUser?.id) navigateTopLevel(ROUTE_PROFILE)
+                                    else navController.navigate("user_profile/$uid")
+                                },
                                 onOpenThread = { post -> navController.navigate("thread/${post.id}") },
                                 onLike = viewModel::toggleLike,
                                 onRepost = viewModel::toggleRepost,
@@ -389,6 +420,12 @@ fun FlexAppRoot(viewModel: FlexViewModel) {
                                 onOpenAuth = { viewModel.openAuthSheet() },
                                 onOpenSettings = { navController.navigate(ROUTE_SETTINGS) },
                                 onOpenEditProfile = { navController.navigate(ROUTE_EDIT_PROFILE) },
+                                onAddStoryClick = {
+                                    if (viewModel.requireAuth("Sign in to add a story on Flex.")) {
+                                        showAddStory = true
+                                    }
+                                },
+                                onViewStoryClick = viewModel::openStoryViewer,
                                 onUpdateAvatar = viewModel::updateProfileAvatar,
                                 onUpdateBanner = viewModel::updateProfileBanner,
                                 onOpenThread = { post -> navController.navigate("thread/${post.id}") },
@@ -415,6 +452,7 @@ fun FlexAppRoot(viewModel: FlexViewModel) {
                                     },
                                     onUpdateAvatar = viewModel::updateProfileAvatar,
                                     onUpdateBanner = viewModel::updateProfileBanner,
+                                    onUpdateSocialLink = viewModel::updateSocialLink,
                                     onOpenPhoneLink = viewModel::openPhoneLinkDialog,
                                     onRemoveVerification = viewModel::removeVerificationStatus
                                 )
@@ -472,6 +510,10 @@ fun FlexAppRoot(viewModel: FlexViewModel) {
                                 rootPostId = postId,
                                 state = state,
                                 onBack = { navController.popBackStack() },
+                                onOpenProfile = { uid ->
+                                    if (uid == state.currentUser?.id) navigateTopLevel(ROUTE_PROFILE)
+                                    else navController.navigate("user_profile/$uid")
+                                },
                                 onLike = viewModel::toggleLike,
                                 onRepost = viewModel::toggleRepost,
                                 onQuote = viewModel::openQuoteComposer,
@@ -485,6 +527,41 @@ fun FlexAppRoot(viewModel: FlexViewModel) {
                                 onDelete = viewModel::deletePost,
                                 onPollVote = viewModel::voteInPoll,
                                 onSendReply = viewModel::addReply
+                            )
+                        }
+
+                        composable(ROUTE_VIDEO_COMPOSER) {
+                            VideoComposerScreen(
+                                onBack = { navController.popBackStack() },
+                                onGetVideoDuration = viewModel::getVideoDurationSeconds,
+                                onPublish = viewModel::publishMediaPost
+                            )
+                        }
+
+                        composable(
+                            route = ROUTE_USER_PROFILE,
+                            arguments = listOf(navArgument("userId") { type = NavType.StringType })
+                        ) { entry ->
+                            val userId = entry.arguments?.getString("userId").orEmpty()
+                            UserProfilePreviewScreen(
+                                userId = userId,
+                                state = state,
+                                onBack = { navController.popBackStack() },
+                                onToggleFollow = viewModel::toggleFollow,
+                                onOpenStory = viewModel::openStoryViewer,
+                                onOpenThread = { post -> navController.navigate("thread/${post.id}") },
+                                onLike = viewModel::toggleLike,
+                                onRepost = viewModel::toggleRepost,
+                                onQuote = viewModel::openQuoteComposer,
+                                onShare = viewModel::sharePost,
+                                onBookmark = viewModel::toggleBookmark,
+                                onBlock = { p ->
+                                    viewModel.blockUser(p.authorId, p.authorHandle, p.authorName)
+                                    navController.popBackStack()
+                                },
+                                onReport = viewModel::openReportSheet,
+                                onDelete = viewModel::deletePost,
+                                onPollVote = viewModel::voteInPoll
                             )
                         }
 
@@ -515,6 +592,9 @@ fun FlexAppRoot(viewModel: FlexViewModel) {
             onClearFeedback = viewModel::clearAuthFeedback,
             onSignInEmail = viewModel::signInWithEmail,
             onSignUpEmail = viewModel::signUpWithEmail,
+            onSendPhoneOtp = viewModel::sendSignInPhoneOtp,
+            onVerifyPhoneOtp = viewModel::verifySignInPhoneOtp,
+            onResetPhoneOtp = viewModel::resetAuthPhoneOtp,
             onGoogleSignIn = viewModel::signInWithGoogleToken,
             onGoogleOAuthFallback = viewModel::signInWithGoogleOAuthBrowser,
             onAuthError = viewModel::reportAuthError
@@ -545,12 +625,43 @@ fun FlexAppRoot(viewModel: FlexViewModel) {
                 showComposer = false
                 viewModel.clearQuoteTarget()
             },
+            onOpenVideoComposer = {
+                showComposer = false
+                viewModel.clearQuoteTarget()
+                navController.navigate(ROUTE_VIDEO_COMPOSER)
+            },
             onPublish = { parts, topic, mediaUri, pollQ, pollOpts, quoted ->
                 if (viewModel.publishThread(parts, topic, mediaUri, pollQ, pollOpts, quoted)) {
                     showComposer = false
                 }
             }
         )
+    }
+
+    if (showCreateAiTab) {
+        CreateAiTabDialog(
+            isLiveAiAvailable = viewModel.aiTopicTabRepository.isLiveAiAvailable,
+            onDismiss = { showCreateAiTab = false },
+            onCreateTab = viewModel::createAiTopicTab
+        )
+    }
+
+    if (showAddStory) {
+        AddStoryDialog(
+            onDismiss = { showAddStory = false },
+            onPostStory = viewModel::addStory
+        )
+    }
+
+    state.activeStoryViewerAuthorId?.let { authorId ->
+        val stories = state.storiesForAuthor(authorId)
+        if (stories.isNotEmpty()) {
+            StoryViewerDialog(
+                stories = stories,
+                onMarkViewed = viewModel::markStoryViewed,
+                onDismiss = viewModel::closeStoryViewer
+            )
+        }
     }
 
     state.reportTargetPost?.let { target ->
