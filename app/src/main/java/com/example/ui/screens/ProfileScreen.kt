@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -23,15 +24,14 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.Settings
+import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.AddPhotoAlternate
+import androidx.compose.material.icons.rounded.AutoStories
 import androidx.compose.material.icons.rounded.Edit
-import androidx.compose.material.icons.rounded.Login
 import androidx.compose.material.icons.rounded.PhotoCamera
 import androidx.compose.material.icons.rounded.Sms
 import androidx.compose.material3.Button
@@ -39,7 +39,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.SecondaryTabRow
+import androidx.compose.material3.SecondaryScrollableTabRow
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Tab
 import androidx.compose.material3.Text
@@ -56,11 +56,13 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
 import com.example.R
 import com.example.data.model.FlexPost
 import com.example.data.model.FlexUiState
+import com.example.data.model.StoryItem
 import com.example.ui.components.FlexAvatar
 import com.example.ui.components.FlexPostCard
 import com.example.ui.components.HairlineDivider
@@ -71,9 +73,101 @@ import com.example.ui.theme.FlexThemeTokens
 private enum class ProfileTab(val label: String) {
     THREADS("Threads"),
     VIDEOS("Videos"),
+    STORIES("Stories"),
     REPLIES("Replies"),
     REPOSTS("Reposts"),
     SAVED("Saved")
+}
+
+private val profileStoryCardColors = listOf(
+    Color(0xFF2A1FD6),
+    Color(0xFF12103A),
+    Color(0xFF3E3880),
+    Color(0xFF1E3A5F)
+)
+
+@Composable
+internal fun ProfileStoriesGrid(
+    stories: List<StoryItem>,
+    onOpenStory: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val rows = stories.chunked(2)
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp, vertical = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        rows.forEach { rowItems ->
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                rowItems.forEach { story ->
+                    val bgColor = profileStoryCardColors[story.backgroundColorIndex.coerceAtLeast(0) % profileStoryCardColors.size]
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .aspectRatio(3f / 4f)
+                            .background(bgColor, RoundedCornerShape(16.dp))
+                            .clickable(onClick = onOpenStory)
+                            .testTag("story_grid_item_${story.id}")
+                    ) {
+                        if (!story.mediaUriString.isNullOrBlank()) {
+                            AsyncImage(
+                                model = story.mediaUriString,
+                                contentDescription = story.caption.ifBlank { "Story" },
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .background(bgColor, RoundedCornerShape(16.dp))
+                            )
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .background(
+                                        Brush.verticalGradient(
+                                            colors = listOf(
+                                                Color.Transparent,
+                                                Color.Black.copy(alpha = 0.65f)
+                                            )
+                                        ),
+                                        RoundedCornerShape(16.dp)
+                                    )
+                            )
+                        }
+                        Column(
+                            modifier = Modifier
+                                .align(Alignment.BottomStart)
+                                .fillMaxWidth()
+                                .padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(2.dp)
+                        ) {
+                            if (story.caption.isNotBlank()) {
+                                Text(
+                                    text = story.caption,
+                                    color = Color.White,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            Text(
+                                text = story.timestampLabel,
+                                color = Color.White.copy(alpha = 0.8f),
+                                style = MaterialTheme.typography.labelSmall
+                            )
+                        }
+                    }
+                }
+                if (rowItems.size == 1) {
+                    Spacer(modifier = Modifier.weight(1f))
+                }
+            }
+        }
+    }
 }
 
 @Composable
@@ -125,10 +219,15 @@ fun ProfileScreen(
             .sumOf { state.likesCountFor(it) }
     }
 
+    val userStories = remember(state.stories, user.id) {
+        state.storiesForAuthor(user.id).sortedByDescending { it.createdAtMillis }
+    }
+
     val tabPosts = remember(state.posts, selectedTab, user.id, state.repostedPostIds, state.bookmarkedPostIds) {
         when (selectedTab) {
             ProfileTab.THREADS -> state.posts.filter { it.authorId == user.id && it.parentPostId == null }
             ProfileTab.VIDEOS -> state.posts.filter { it.authorId == user.id && !it.videoUriString.isNullOrBlank() }
+            ProfileTab.STORIES -> emptyList()
             ProfileTab.REPLIES -> state.posts.filter { it.authorId == user.id && it.parentPostId != null }
             ProfileTab.REPOSTS -> state.posts.filter { it.id in state.repostedPostIds }
             ProfileTab.SAVED -> state.posts.filter { it.id in state.bookmarkedPostIds }
@@ -394,9 +493,10 @@ fun ProfileScreen(
 
         item(key = "profile_tabs") {
             val idx = ProfileTab.entries.indexOf(selectedTab)
-            SecondaryTabRow(
+            SecondaryScrollableTabRow(
                 selectedTabIndex = idx,
                 containerColor = MaterialTheme.colorScheme.background,
+                edgePadding = 8.dp,
                 divider = { HairlineDivider() }
             ) {
                 ProfileTab.entries.forEachIndexed { index, tab ->
@@ -407,7 +507,8 @@ fun ProfileScreen(
                         text = {
                             Text(
                                 tab.label,
-                                fontWeight = if (index == idx) FontWeight.Bold else FontWeight.Medium
+                                fontWeight = if (index == idx) FontWeight.Bold else FontWeight.Medium,
+                                maxLines = 1
                             )
                         }
                     )
@@ -415,7 +516,67 @@ fun ProfileScreen(
             }
         }
 
-        if (tabPosts.isEmpty()) {
+        if (selectedTab == ProfileTab.STORIES) {
+            item(key = "own_profile_stories_header") {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 12.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = if (userStories.isEmpty()) "Your stories" else "Your stories (${userStories.size})",
+                        style = MaterialTheme.typography.titleSmall,
+                        color = MaterialTheme.colorScheme.onBackground
+                    )
+                    Button(
+                        onClick = onAddStoryClick,
+                        shape = RoundedCornerShape(50),
+                        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
+                        modifier = Modifier.testTag("profile_stories_tab_create_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Add,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("Create story")
+                    }
+                }
+            }
+            if (userStories.isEmpty()) {
+                item(key = "empty_profile_stories") {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 48.dp, horizontal = 24.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.AutoStories,
+                            contentDescription = null,
+                            tint = FlexThemeTokens.colors.mutedText,
+                            modifier = Modifier.size(32.dp)
+                        )
+                        Text(
+                            text = "No stories yet",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = FlexThemeTokens.colors.mutedText
+                        )
+                    }
+                }
+            } else {
+                item(key = "profile_stories_grid") {
+                    ProfileStoriesGrid(
+                        stories = userStories,
+                        onOpenStory = { onViewStoryClick(user.id) }
+                    )
+                }
+            }
+        } else if (tabPosts.isEmpty()) {
             item(key = "empty_profile_tab") {
                 Box(
                     modifier = Modifier
@@ -427,6 +588,7 @@ fun ProfileScreen(
                         text = when (selectedTab) {
                             ProfileTab.THREADS -> "You haven't posted any threads yet. Tap the + button to start!"
                             ProfileTab.VIDEOS -> "Videos you post will appear here with their like counts."
+                            ProfileTab.STORIES -> "No stories yet"
                             ProfileTab.REPLIES -> "Replies you write will appear here."
                             ProfileTab.REPOSTS -> "Threads you repost will appear here."
                             ProfileTab.SAVED -> "Posts you bookmark will be saved here."

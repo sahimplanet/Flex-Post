@@ -3,7 +3,7 @@
 Every pushed change increments the version by `00.96`. Per the latest request, the version label is displayed exclusively on the Settings screen.
 
 - **Initial Version:** `v. 00.00`
-- **Current Version:** `v. 18.24` (Change #19: Removed follower/following visibility descriptions, added total likes stat and per-video likes badge + Videos tab on profiles, added username availability suggestions, and prompted login for already-registered email/phone sign-ups)
+- **Current Version:** `v. 24.00` (Change #25: Fixed upload x-upsert RLS trap, added iterative missing-column retry in insertPost/insertStory, added anon retry for 401 public fetchPosts, and exposed exact Supabase error diagnostics)
 - **Increment Rule:** Add `00.96` every time a new change is pushed.
   - Initial build: `v. 00.00`
   - Change #1: `v. 00.96`
@@ -24,8 +24,14 @@ Every pushed change increments the version by `00.96`. Per the latest request, t
   - Change #16: `v. 15.36`
   - Change #17: `v. 16.32`
   - Change #18: `v. 17.28`
-  - Change #19: `v. 18.24` *(current)*
+  - Change #19: `v. 18.24`
   - Change #20: `v. 19.20`
+  - Change #21: `v. 20.16`
+  - Change #22: `v. 21.12`
+  - Change #23: `v. 22.08`
+  - Change #24: `v. 23.04`
+  - Change #25: `v. 24.00` *(current)*
+  - Change #26: `v. 24.96`
 
 Single source of truth:
 - Kotlin constant: `com.example.ui.components.AppVersion.CURRENT`

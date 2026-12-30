@@ -16,8 +16,8 @@ android {
     applicationId = "com.aistudio.flexsocial.qxvktr"
     minSdk = 24
     targetSdk = 37
-    versionCode = 8
-    versionName = "8.0"
+    versionCode = 10
+    versionName = "10.0"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }

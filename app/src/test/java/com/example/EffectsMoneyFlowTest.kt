@@ -222,8 +222,102 @@ class EffectsMoneyFlowTest {
     fun appVersionAndStringResource_areSynced() {
         val context = ApplicationProvider.getApplicationContext<Context>()
         val resVersion = context.getString(R.string.app_version_label)
-        assertEquals("v. 18.24", AppVersion.CURRENT)
+        assertEquals("v. 24.00", AppVersion.CURRENT)
         assertEquals(AppVersion.CURRENT, resVersion)
+    }
+
+    @Test
+    fun formatSupabaseDiagnostic_preservesExactStatusCodeAndMessage() {
+        val msg = com.example.data.remote.FlexRemoteClient.formatSupabaseDiagnostic(
+            stage = "Save post to 'posts'",
+            httpCode = 400,
+            rawBody = """{"code":"PGRST204","message":"Could not find the 'song' column of 'posts' in the schema cache"}"""
+        )
+        assertTrue(msg.contains("HTTP 400"))
+        assertTrue(msg.contains("PGRST204"))
+        assertTrue(msg.contains("song"))
+    }
+
+    @Test
+    fun base44Config_rejectsPlaceholderAndBlankAppIds() {
+        assertFalse(com.example.data.remote.ServiceConfig.isValidBase44AppId(""))
+        assertFalse(com.example.data.remote.ServiceConfig.isValidBase44AppId("   "))
+        assertFalse(com.example.data.remote.ServiceConfig.isValidBase44AppId("PASTE_YOUR_APP_ID_HERE"))
+        assertFalse(com.example.data.remote.ServiceConfig.isValidBase44AppId("YOUR_BASE44_APP_ID"))
+        assertTrue(com.example.data.remote.ServiceConfig.isValidBase44AppId("67f123abc456def789012345"))
+    }
+
+    @Test
+    fun supportChatUiState_startsWithWelcomeMessageOnly() {
+        val initial = com.example.ui.SupportChatUiState()
+        assertEquals(1, initial.messages.size)
+        assertTrue(initial.messages.first().isFromAgent)
+        assertEquals(
+            "Hi, I am the support assistant. I can help with lost usernames, account problems and app errors.",
+            initial.messages.first().content
+        )
+        assertFalse(initial.isReplying)
+        assertNull(initial.errorMessage)
+    }
+
+    @Test
+    fun sanitizeRemoteMediaUrl_rejectsTextDataAndLocalUris() {
+        val publicUrl = "https://example.supabase.co/storage/v1/object/public/media/u1/posts/photo.jpg"
+        assertEquals(publicUrl, com.example.data.remote.FlexRemoteClient.sanitizeRemoteMediaUrl(publicUrl))
+        assertEquals(publicUrl, com.example.data.remote.FlexRemoteClient.requirePublicMediaUrlIfPresent(publicUrl))
+        assertNull(com.example.data.remote.FlexRemoteClient.requirePublicMediaUrlIfPresent(null))
+        assertNull(com.example.data.remote.FlexRemoteClient.requirePublicMediaUrlIfPresent("   "))
+
+        assertNull(com.example.data.remote.FlexRemoteClient.sanitizeRemoteMediaUrl("data:image/jpeg;base64,/9j/4AAQ"))
+        assertNull(com.example.data.remote.FlexRemoteClient.sanitizeRemoteMediaUrl("content://media/picker/123"))
+        assertNull(com.example.data.remote.FlexRemoteClient.sanitizeRemoteMediaUrl("file:///storage/emulated/0/photo.jpg"))
+        assertNull(com.example.data.remote.FlexRemoteClient.sanitizeRemoteMediaUrl("raw base64 text or caption"))
+        assertNull(com.example.data.remote.FlexRemoteClient.sanitizeRemoteMediaUrl("https://example.com/has space.jpg"))
+
+        val rejected = runCatching {
+            com.example.data.remote.FlexRemoteClient.requirePublicMediaUrlIfPresent("data:image/png;base64,iVBORw0KGgo=")
+        }
+        assertTrue(rejected.isFailure)
+    }
+
+    @Test
+    fun flexUiState_newAccountDefaultsToZeroFollowsAndEmptyCollections() {
+        val freshState = com.example.data.model.FlexUiState()
+        assertEquals(0, freshState.followingUserIds.size)
+        assertEquals(0, freshState.followerUserIds.size)
+        assertTrue(freshState.posts.isEmpty())
+        assertTrue(freshState.stories.isEmpty())
+        assertTrue(freshState.likedPostIds.isEmpty())
+    }
+
+    @Test
+    fun isVideoUrl_detectsStorageVideosPathAndExtensions() {
+        assertTrue(com.example.data.remote.FlexRemoteClient.isVideoUrl("https://example.supabase.co/storage/v1/object/public/media/user1/videos/clip_123"))
+        assertTrue(com.example.data.remote.FlexRemoteClient.isVideoUrl("https://example.supabase.co/storage/v1/object/public/media/u/clip.mp4?token=abc"))
+        assertTrue(com.example.data.remote.FlexRemoteClient.isVideoUrl("https://example.com/reel.MOV"))
+        assertFalse(com.example.data.remote.FlexRemoteClient.isVideoUrl("https://example.supabase.co/storage/v1/object/public/media/user1/images/photo.jpg"))
+        assertFalse(com.example.data.remote.FlexRemoteClient.isVideoUrl(null))
+        assertFalse(com.example.data.remote.FlexRemoteClient.isVideoUrl("   "))
+    }
+
+    @Test
+    fun likesCountFor_addsExactlyOneWhenLikedAndPreservesBaseCount() {
+        val post = com.example.data.model.FlexPost(
+            id = "p-1",
+            authorId = "u-1",
+            authorName = "Tester",
+            authorHandle = "tester",
+            content = "Hello",
+            timestampLabel = "Now",
+            createdAtMillis = 1000L,
+            baseLikesCount = 4,
+            song = "Midnight Echo"
+        )
+        val unlikedState = com.example.data.model.FlexUiState(posts = listOf(post))
+        assertEquals(4, unlikedState.likesCountFor(post))
+
+        val likedState = unlikedState.copy(likedPostIds = setOf("p-1"))
+        assertEquals(5, likedState.likesCountFor(post))
     }
 
     @Test

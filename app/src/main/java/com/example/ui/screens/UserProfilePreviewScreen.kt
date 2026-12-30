@@ -37,7 +37,9 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.SecondaryTabRow
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Tab
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -77,6 +79,12 @@ private val storyColors = listOf(
     Color(0xFF3E3880),
     Color(0xFF1E3A5F)
 )
+
+private enum class UserPreviewTab(val label: String) {
+    POSTS("Posts"),
+    VIDEOS("Videos"),
+    STORIES("Stories")
+}
 
 @Composable
 fun UserProfilePreviewScreen(
@@ -119,7 +127,15 @@ fun UserProfilePreviewScreen(
     val canSeeFollowing = state.canSeeFollowingList(profile)
     val userPosts = remember(state.posts, profile.id, state.blockedUserIds) {
         state.posts.filter { it.authorId == profile.id && it.parentPostId == null && it.authorId !in state.blockedUserIds }
+            .sortedByDescending { it.createdAtMillis }
     }
+    val userVideos = remember(userPosts) {
+        userPosts.filter { !it.videoUriString.isNullOrBlank() }
+    }
+    val userStories = remember(state.stories, profile.id) {
+        state.storiesForAuthor(profile.id).sortedByDescending { it.createdAtMillis }
+    }
+    var selectedTab by remember { mutableStateOf(UserPreviewTab.POSTS) }
 
     LazyColumn(
         modifier = Modifier
@@ -304,58 +320,156 @@ fun UserProfilePreviewScreen(
                 }
 
                 Spacer(Modifier.height(10.dp))
-                HairlineDivider()
-                Text(
-                    text = "Posts",
-                    style = MaterialTheme.typography.titleSmall,
-                    fontWeight = FontWeight.Bold,
-                    modifier = Modifier.padding(top = 12.dp, bottom = 6.dp)
-                )
             }
         }
 
-        if (userPosts.isEmpty()) {
-            item(key = "preview_empty_posts") {
-                Box(
-                    modifier = Modifier.fillMaxWidth().padding(32.dp),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Text(
-                        text = "No posts yet.",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = FlexThemeTokens.colors.mutedText
+        item(key = "preview_tabs") {
+            val idx = UserPreviewTab.entries.indexOf(selectedTab)
+            SecondaryTabRow(
+                selectedTabIndex = idx,
+                containerColor = MaterialTheme.colorScheme.background,
+                divider = { HairlineDivider() }
+            ) {
+                UserPreviewTab.entries.forEachIndexed { index, tab ->
+                    Tab(
+                        selected = index == idx,
+                        onClick = { selectedTab = tab },
+                        modifier = Modifier.testTag("user_preview_tab_${tab.name.lowercase()}"),
+                        text = {
+                            Text(
+                                tab.label,
+                                fontWeight = if (index == idx) FontWeight.Bold else FontWeight.Medium
+                            )
+                        }
                     )
                 }
             }
-        } else {
-            items(userPosts, key = { it.id }) { post ->
-                FlexPostCard(
-                    post = post,
-                    isLiked = post.id in state.likedPostIds,
-                    isReposted = post.id in state.repostedPostIds,
-                    isBookmarked = post.id in state.bookmarkedPostIds,
-                    isOwnPost = state.currentUser?.id == post.authorId,
-                    likesCount = state.likesCountFor(post),
-                    repostsCount = state.repostsCountFor(post),
-                    repliesCount = state.repliesCountFor(post),
-                    canSeeLikesCount = state.canSeeLikesCount(post),
-                    isAlreadyBlocked = state.blockedUserIds.contains(post.authorId),
-                    hasActiveStory = state.hasActiveStory(post.authorId),
-                    storyViewed = !state.hasUnviewedStory(post.authorId),
-                    onPostClick = { onOpenThread(post) },
-                    onLikeClick = { onLike(post) },
-                    onReplyClick = { onOpenThread(post) },
-                    onRepostClick = { onRepost(post) },
-                    onQuoteClick = { onQuote(post) },
-                    onShareClick = { onShare(post) },
-                    onBookmarkClick = { onBookmark(post) },
-                    onBlockUserClick = { onBlock(post) },
-                    onReportClick = { onReport(post) },
-                    onDeleteClick = { onDelete(post) },
-                    onPollVote = { idx -> onPollVote(post.id, idx) },
-                    showVideoLikeOverlay = true
-                )
-                HairlineDivider()
+        }
+
+        when (selectedTab) {
+            UserPreviewTab.STORIES -> {
+                if (userStories.isEmpty()) {
+                    item(key = "preview_empty_stories") {
+                        Column(
+                            modifier = Modifier.fillMaxWidth().padding(vertical = 48.dp, horizontal = 24.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.AutoStories,
+                                contentDescription = null,
+                                tint = FlexThemeTokens.colors.mutedText.copy(alpha = 0.7f),
+                                modifier = Modifier.size(40.dp)
+                            )
+                            Text(
+                                text = "No stories yet",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = FlexThemeTokens.colors.mutedText
+                            )
+                        }
+                    }
+                } else {
+                    item(key = "preview_stories_grid") {
+                        ProfileStoriesGrid(
+                            stories = userStories,
+                            onOpenStory = { onOpenStory(profile.id) }
+                        )
+                    }
+                }
+            }
+
+            UserPreviewTab.VIDEOS -> {
+                if (userVideos.isEmpty()) {
+                    item(key = "preview_empty_videos") {
+                        Box(
+                            modifier = Modifier.fillMaxWidth().padding(32.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = "No videos yet.",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = FlexThemeTokens.colors.mutedText
+                            )
+                        }
+                    }
+                } else {
+                    items(userVideos, key = { "pv_${it.id}" }) { post ->
+                        FlexPostCard(
+                            post = post,
+                            isLiked = post.id in state.likedPostIds,
+                            isReposted = post.id in state.repostedPostIds,
+                            isBookmarked = post.id in state.bookmarkedPostIds,
+                            isOwnPost = state.currentUser?.id == post.authorId,
+                            likesCount = state.likesCountFor(post),
+                            repostsCount = state.repostsCountFor(post),
+                            repliesCount = state.repliesCountFor(post),
+                            canSeeLikesCount = state.canSeeLikesCount(post),
+                            isAlreadyBlocked = state.blockedUserIds.contains(post.authorId),
+                            hasActiveStory = state.hasActiveStory(post.authorId),
+                            storyViewed = !state.hasUnviewedStory(post.authorId),
+                            onPostClick = { onOpenThread(post) },
+                            onLikeClick = { onLike(post) },
+                            onReplyClick = { onOpenThread(post) },
+                            onRepostClick = { onRepost(post) },
+                            onQuoteClick = { onQuote(post) },
+                            onShareClick = { onShare(post) },
+                            onBookmarkClick = { onBookmark(post) },
+                            onBlockUserClick = { onBlock(post) },
+                            onReportClick = { onReport(post) },
+                            onDeleteClick = { onDelete(post) },
+                            onPollVote = { idx -> onPollVote(post.id, idx) },
+                            showVideoLikeOverlay = true
+                        )
+                        HairlineDivider()
+                    }
+                }
+            }
+
+            UserPreviewTab.POSTS -> {
+                if (userPosts.isEmpty()) {
+                    item(key = "preview_empty_posts") {
+                        Box(
+                            modifier = Modifier.fillMaxWidth().padding(32.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = "No posts yet.",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = FlexThemeTokens.colors.mutedText
+                            )
+                        }
+                    }
+                } else {
+                    items(userPosts, key = { it.id }) { post ->
+                        FlexPostCard(
+                            post = post,
+                            isLiked = post.id in state.likedPostIds,
+                            isReposted = post.id in state.repostedPostIds,
+                            isBookmarked = post.id in state.bookmarkedPostIds,
+                            isOwnPost = state.currentUser?.id == post.authorId,
+                            likesCount = state.likesCountFor(post),
+                            repostsCount = state.repostsCountFor(post),
+                            repliesCount = state.repliesCountFor(post),
+                            canSeeLikesCount = state.canSeeLikesCount(post),
+                            isAlreadyBlocked = state.blockedUserIds.contains(post.authorId),
+                            hasActiveStory = state.hasActiveStory(post.authorId),
+                            storyViewed = !state.hasUnviewedStory(post.authorId),
+                            onPostClick = { onOpenThread(post) },
+                            onLikeClick = { onLike(post) },
+                            onReplyClick = { onOpenThread(post) },
+                            onRepostClick = { onRepost(post) },
+                            onQuoteClick = { onQuote(post) },
+                            onShareClick = { onShare(post) },
+                            onBookmarkClick = { onBookmark(post) },
+                            onBlockUserClick = { onBlock(post) },
+                            onReportClick = { onReport(post) },
+                            onDeleteClick = { onDelete(post) },
+                            onPollVote = { idx -> onPollVote(post.id, idx) },
+                            showVideoLikeOverlay = true
+                        )
+                        HairlineDivider()
+                    }
+                }
             }
         }
     }

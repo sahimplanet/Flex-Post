@@ -193,6 +193,8 @@ class FlexCacheStore(context: Context) {
                     .put("mediaUriStrings", JSONArray(p.mediaUriStrings))
                     .put("videoUriString", p.videoUriString ?: JSONObject.NULL)
                     .put("videoDurationSeconds", p.videoDurationSeconds)
+                    .put("mediaType", p.mediaType ?: JSONObject.NULL)
+                    .put("song", p.song ?: JSONObject.NULL)
                     .put("baseLikesCount", p.baseLikesCount)
                     .put("baseRepostsCount", p.baseRepostsCount)
                     .put("baseRepliesCount", p.baseRepliesCount)
@@ -300,6 +302,8 @@ class FlexCacheStore(context: Context) {
                             editedPhotos = readEditedPhotos(o.optJSONArray("editedPhotos")),
                             videoUriString = o.optString("videoUriString").takeIf { it.isNotBlank() && it != "null" },
                             videoDurationSeconds = o.optInt("videoDurationSeconds", 0),
+                            mediaType = o.optString("mediaType").takeIf { it.isNotBlank() && it != "null" },
+                            song = o.optString("song").takeIf { it.isNotBlank() && it != "null" },
                             quotedPost = quoted,
                             poll = poll,
                             baseLikesCount = o.optInt("baseLikesCount", 0),

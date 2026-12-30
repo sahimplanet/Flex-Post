@@ -207,6 +207,8 @@ data class FlexPost(
     val editedPhotos: List<EditedPhotoItem> = emptyList(),
     val videoUriString: String? = null,
     val videoDurationSeconds: Int = 0,
+    val mediaType: String? = null,
+    val song: String? = null,
     val quotedPost: QuotedPost? = null,
     val poll: PollData? = null,
     val baseLikesCount: Int = 0,
@@ -429,7 +431,9 @@ data class FlexUiState(
     val viewingProfileId: String? = null,
     val activeStoryViewerAuthorId: String? = null,
     val snackbarMessage: String? = null,
-    val isSyncing: Boolean = false
+    val isSyncing: Boolean = false,
+    val isUploadingPost: Boolean = false,
+    val uploadPostError: String? = null
 ) {
     val isSignedIn: Boolean get() = currentUser != null
 

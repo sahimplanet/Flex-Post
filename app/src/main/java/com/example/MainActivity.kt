@@ -81,11 +81,15 @@ import com.example.ui.screens.FlexLoginContent
 import com.example.ui.screens.FriendsScreen
 import com.example.ui.screens.InboxScreen
 import com.example.ui.screens.LinkPhoneDialog
+import com.example.ui.screens.MediaPostEditScreen
 import com.example.ui.screens.ProfileScreen
 import com.example.ui.screens.ReportSheet
 import com.example.ui.screens.ReportsHistoryScreen
 import com.example.ui.screens.SettingsScreen
+import com.example.ui.screens.SharePostSheet
+import com.example.ui.SupportChatViewModel
 import com.example.ui.screens.StoryViewerDialog
+import com.example.ui.screens.SupportChatScreen
 import com.example.ui.screens.ThreadDetailScreen
 import com.example.ui.screens.UserProfilePreviewScreen
 import com.example.ui.screens.VideoComposerScreen
@@ -105,10 +109,12 @@ private const val ROUTE_BLOCK_LIST = "block_list"
 private const val ROUTE_REPORTS = "reports"
 private const val ROUTE_THREAD = "thread/{postId}"
 private const val ROUTE_VIDEO_COMPOSER = "video_composer"
+private const val ROUTE_MEDIA_POST_EDIT = "media_post_edit"
 private const val ROUTE_USER_PROFILE = "user_profile/{userId}"
 private const val ROUTE_EARN_SETTINGS = "earn_settings"
 private const val ROUTE_WALLET = "wallet"
 private const val ROUTE_ADMIN_EFFECTS = "admin_effects"
+private const val ROUTE_SUPPORT_CHAT = "support_chat"
 
 private data class FlexNavDestination(
     val route: String,
@@ -133,6 +139,9 @@ class MainActivity : ComponentActivity() {
     private val effectsViewModel: EffectsViewModel by lazy {
         ViewModelProvider(this)[EffectsViewModel::class.java]
     }
+    private val supportChatViewModel: SupportChatViewModel by lazy {
+        ViewModelProvider(this)[SupportChatViewModel::class.java]
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -154,26 +163,53 @@ class MainActivity : ComponentActivity() {
                 .build()
         )
         enableEdgeToEdge()
-        intent?.data?.let { uri -> flexViewModel.handleOAuthCallback(uri) }
+        intent?.data?.let { uri ->
+            if (uri.scheme == "com.aistudio.flexsocial.qxvktr" && uri.host == "post") {
+                pendingSharedPostId.value = uri.lastPathSegment
+            } else {
+                flexViewModel.handleOAuthCallback(uri)
+            }
+        }
         setContent {
             val state by flexViewModel.uiState.collectAsStateWithLifecycle()
             FlexTheme(appearanceMode = state.preferences.appearanceMode) {
-                FlexAppRoot(viewModel = flexViewModel, effectsViewModel = effectsViewModel)
+                FlexAppRoot(
+                    viewModel = flexViewModel,
+                    effectsViewModel = effectsViewModel,
+                    supportChatViewModel = supportChatViewModel,
+                    pendingSharedPostId = pendingSharedPostId.value,
+                    onConsumeSharedPostId = { pendingSharedPostId.value = null }
+                )
             }
         }
     }
 
+    private val pendingSharedPostId = androidx.compose.runtime.mutableStateOf<String?>(null)
+
     override fun onNewIntent(intent: android.content.Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
-        intent.data?.let { uri -> flexViewModel.handleOAuthCallback(uri) }
+        intent.data?.let { uri ->
+            if (uri.scheme == "com.aistudio.flexsocial.qxvktr" && uri.host == "post") {
+                pendingSharedPostId.value = uri.lastPathSegment
+            } else {
+                flexViewModel.handleOAuthCallback(uri)
+            }
+        }
     }
 }
 
 @Composable
-fun FlexAppRoot(viewModel: FlexViewModel, effectsViewModel: EffectsViewModel) {
+fun FlexAppRoot(
+    viewModel: FlexViewModel,
+    effectsViewModel: EffectsViewModel,
+    supportChatViewModel: SupportChatViewModel,
+    pendingSharedPostId: String? = null,
+    onConsumeSharedPostId: () -> Unit = {}
+) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val effectsState by effectsViewModel.uiState.collectAsStateWithLifecycle()
+    val supportState by supportChatViewModel.uiState.collectAsStateWithLifecycle()
     val navController = rememberNavController()
     val backStackEntry by navController.currentBackStackEntryAsState()
     val currentRoute = backStackEntry?.destination?.route ?: ROUTE_FOR_YOU
@@ -181,9 +217,33 @@ fun FlexAppRoot(viewModel: FlexViewModel, effectsViewModel: EffectsViewModel) {
     var showComposer by remember { mutableStateOf(false) }
     var showCreateAiTab by remember { mutableStateOf(false) }
     var showAddStory by remember { mutableStateOf(false) }
+    var shareTargetPost by remember { mutableStateOf<com.example.data.model.FlexPost?>(null) }
+    var pendingPickedMediaUri by remember { mutableStateOf<android.net.Uri?>(null) }
+    var pendingPickedMediaIsVideo by remember { mutableStateOf(false) }
+    val context = androidx.compose.ui.platform.LocalContext.current
+
+    val plusMediaPicker = androidx.activity.compose.rememberLauncherForActivityResult(
+        contract = androidx.activity.result.contract.ActivityResultContracts.PickVisualMedia()
+    ) { uri ->
+        if (uri != null) {
+            val mime = runCatching { context.contentResolver.getType(uri) }.getOrNull().orEmpty()
+            pendingPickedMediaUri = uri
+            pendingPickedMediaIsVideo = mime.startsWith("video/", ignoreCase = true)
+            viewModel.clearUploadPostError()
+            navController.navigate(ROUTE_MEDIA_POST_EDIT)
+        }
+    }
 
     LaunchedEffect(state.currentUser?.id) {
         effectsViewModel.bindUser(state.currentUser?.id)
+    }
+
+    LaunchedEffect(pendingSharedPostId, state.isSignedIn) {
+        val postId = pendingSharedPostId ?: return@LaunchedEffect
+        if (state.isSignedIn && postId.isNotBlank()) {
+            navController.navigate("thread/$postId")
+            onConsumeSharedPostId()
+        }
     }
 
     if (!state.isSignedIn) {
@@ -388,7 +448,11 @@ fun FlexAppRoot(viewModel: FlexViewModel, effectsViewModel: EffectsViewModel) {
                                 onRefresh = viewModel::refreshFeed,
                                 onComposeClick = {
                                     if (viewModel.requireAuth("Sign in or create an account to post on Flex.")) {
-                                        showComposer = true
+                                        plusMediaPicker.launch(
+                                            androidx.activity.result.PickVisualMediaRequest(
+                                                androidx.activity.result.contract.ActivityResultContracts.PickVisualMedia.ImageAndVideo
+                                            )
+                                        )
                                     }
                                 },
                                 onSearchClick = { navController.navigate(ROUTE_EXPLORE) },
@@ -401,7 +465,7 @@ fun FlexAppRoot(viewModel: FlexViewModel, effectsViewModel: EffectsViewModel) {
                                 onLike = viewModel::toggleLike,
                                 onRepost = viewModel::toggleRepost,
                                 onQuote = viewModel::openQuoteComposer,
-                                onShare = viewModel::sharePost,
+                                onShare = { post -> shareTargetPost = post },
                                 onBookmark = viewModel::toggleBookmark,
                                 onBlock = { p -> viewModel.blockUser(p.authorId, p.authorHandle, p.authorName) },
                                 onReport = viewModel::openReportSheet,
@@ -423,7 +487,7 @@ fun FlexAppRoot(viewModel: FlexViewModel, effectsViewModel: EffectsViewModel) {
                                 onLike = viewModel::toggleLike,
                                 onRepost = viewModel::toggleRepost,
                                 onQuote = viewModel::openQuoteComposer,
-                                onShare = viewModel::sharePost,
+                                onShare = { post -> shareTargetPost = post },
                                 onBookmark = viewModel::toggleBookmark,
                                 onBlock = { p -> viewModel.blockUser(p.authorId, p.authorHandle, p.authorName) },
                                 onReport = viewModel::openReportSheet,
@@ -442,7 +506,26 @@ fun FlexAppRoot(viewModel: FlexViewModel, effectsViewModel: EffectsViewModel) {
                                 },
                                 onMarkAllActivityRead = viewModel::markAllActivityRead,
                                 onOpenConversation = viewModel::markConversationRead,
-                                onSendMessage = viewModel::sendDirectMessage
+                                onSendMessage = viewModel::sendDirectMessage,
+                                onOpenSupportChat = { navController.navigate(ROUTE_SUPPORT_CHAT) }
+                            )
+                        }
+
+                        composable(ROUTE_SUPPORT_CHAT) {
+                            val currentUserId = state.currentUser?.id.orEmpty()
+                            val currentUsername = state.currentUser?.handle.orEmpty()
+                            LaunchedEffect(currentUserId, currentUsername) {
+                                supportChatViewModel.ensureLoaded(currentUserId, currentUsername)
+                            }
+                            SupportChatScreen(
+                                state = supportState,
+                                onBack = { navController.popBackStack() },
+                                onSendMessage = { text ->
+                                    supportChatViewModel.sendMessage(text, currentUserId, currentUsername)
+                                },
+                                onRetry = {
+                                    supportChatViewModel.retryLastMessage(currentUserId, currentUsername)
+                                }
                             )
                         }
 
@@ -459,7 +542,7 @@ fun FlexAppRoot(viewModel: FlexViewModel, effectsViewModel: EffectsViewModel) {
                                 onLike = viewModel::toggleLike,
                                 onRepost = viewModel::toggleRepost,
                                 onQuote = viewModel::openQuoteComposer,
-                                onShare = viewModel::sharePost,
+                                onShare = { post -> shareTargetPost = post },
                                 onBookmark = viewModel::toggleBookmark,
                                 onBlock = { p -> viewModel.blockUser(p.authorId, p.authorHandle, p.authorName) },
                                 onReport = viewModel::openReportSheet,
@@ -486,7 +569,7 @@ fun FlexAppRoot(viewModel: FlexViewModel, effectsViewModel: EffectsViewModel) {
                                 onLike = viewModel::toggleLike,
                                 onRepost = viewModel::toggleRepost,
                                 onQuote = viewModel::openQuoteComposer,
-                                onShare = viewModel::sharePost,
+                                onShare = { post -> shareTargetPost = post },
                                 onBookmark = viewModel::toggleBookmark,
                                 onBlock = { p -> viewModel.blockUser(p.authorId, p.authorHandle, p.authorName) },
                                 onReport = viewModel::openReportSheet,
@@ -613,7 +696,7 @@ fun FlexAppRoot(viewModel: FlexViewModel, effectsViewModel: EffectsViewModel) {
                                 onLike = viewModel::toggleLike,
                                 onRepost = viewModel::toggleRepost,
                                 onQuote = viewModel::openQuoteComposer,
-                                onShare = viewModel::sharePost,
+                                onShare = { post -> shareTargetPost = post },
                                 onBookmark = viewModel::toggleBookmark,
                                 onBlock = { p ->
                                     viewModel.blockUser(p.authorId, p.authorHandle, p.authorName)
@@ -634,11 +717,36 @@ fun FlexAppRoot(viewModel: FlexViewModel, effectsViewModel: EffectsViewModel) {
                             )
                         }
 
+                        composable(ROUTE_MEDIA_POST_EDIT) {
+                            val picked = pendingPickedMediaUri
+                            if (picked != null) {
+                                MediaPostEditScreen(
+                                    initialMediaUri = picked,
+                                    initialIsVideo = pendingPickedMediaIsVideo,
+                                    isUploading = state.isUploadingPost,
+                                    uploadError = state.uploadPostError,
+                                    onClearError = viewModel::clearUploadPostError,
+                                    onGetVideoDuration = viewModel::getVideoDurationSeconds,
+                                    onBack = {
+                                        pendingPickedMediaUri = null
+                                        viewModel.clearUploadPostError()
+                                        navController.popBackStack()
+                                    },
+                                    onPublish = viewModel::uploadAndPublishMediaPost
+                                )
+                            } else {
+                                LaunchedEffect(Unit) { navController.popBackStack() }
+                            }
+                        }
+
                         composable(
                             route = ROUTE_USER_PROFILE,
                             arguments = listOf(navArgument("userId") { type = NavType.StringType })
                         ) { entry ->
                             val userId = entry.arguments?.getString("userId").orEmpty()
+                            LaunchedEffect(userId) {
+                                viewModel.loadUserProfileData(userId)
+                            }
                             UserProfilePreviewScreen(
                                 userId = userId,
                                 state = state,
@@ -649,7 +757,7 @@ fun FlexAppRoot(viewModel: FlexViewModel, effectsViewModel: EffectsViewModel) {
                                 onLike = viewModel::toggleLike,
                                 onRepost = viewModel::toggleRepost,
                                 onQuote = viewModel::openQuoteComposer,
-                                onShare = viewModel::sharePost,
+                                onShare = { post -> shareTargetPost = post },
                                 onBookmark = viewModel::toggleBookmark,
                                 onBlock = { p ->
                                     viewModel.blockUser(p.authorId, p.authorHandle, p.authorName)
@@ -777,6 +885,16 @@ fun FlexAppRoot(viewModel: FlexViewModel, effectsViewModel: EffectsViewModel) {
             onSubmit = { reason, details ->
                 viewModel.submitReport(target, reason, details)
             }
+        )
+    }
+
+    shareTargetPost?.let { target ->
+        SharePostSheet(
+            post = target,
+            postLink = viewModel.postLinkFor(target),
+            onCopyLink = { viewModel.copyPostLink(target) },
+            onShareOtherApps = { viewModel.sharePost(target) },
+            onDismiss = { shareTargetPost = null }
         )
     }
 

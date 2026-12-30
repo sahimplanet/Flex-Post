@@ -1,6 +1,7 @@
 package com.example.ui.screens
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
@@ -30,6 +31,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.Send
 import androidx.compose.material.icons.outlined.Settings
+import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.DoneAll
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -48,6 +50,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
@@ -77,6 +82,7 @@ fun InboxScreen(
     onMarkAllActivityRead: () -> Unit,
     onOpenConversation: (String) -> Unit,
     onSendMessage: (String, String) -> Unit,
+    onOpenSupportChat: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     var selectedTab by remember { mutableStateOf(InboxTab.MESSAGES) }
@@ -95,8 +101,9 @@ fun InboxScreen(
         return
     }
 
-    Column(modifier = modifier.fillMaxSize()) {
-        Row(
+    Box(modifier = modifier.fillMaxSize()) {
+        Column(modifier = Modifier.fillMaxSize()) {
+            Row(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(horizontal = 16.dp, vertical = 12.dp),
@@ -242,6 +249,84 @@ fun InboxScreen(
                     onMarkAllRead = onMarkAllActivityRead,
                     modifier = Modifier.weight(1f)
                 )
+            }
+        }
+        }
+
+        SupportAgentFab(
+            onClick = onOpenSupportChat,
+            modifier = Modifier
+                .align(Alignment.BottomEnd)
+                .padding(end = 16.dp, bottom = 18.dp)
+        )
+    }
+}
+
+@Composable
+private fun SupportAgentFab(
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val infiniteTransition = rememberInfiniteTransition(label = "support_fab_glow")
+    val ringRotation by infiniteTransition.animateFloat(
+        initialValue = 0f,
+        targetValue = 360f,
+        animationSpec = infiniteRepeatable(tween(5200, easing = LinearEasing)),
+        label = "fab_ring_rotation"
+    )
+    val glowAlpha by infiniteTransition.animateFloat(
+        initialValue = 0.35f,
+        targetValue = 0.65f,
+        animationSpec = infiniteRepeatable(tween(1800), RepeatMode.Reverse),
+        label = "fab_glow_alpha"
+    )
+
+    Box(
+        modifier = modifier.size(64.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        // Soft luminous outer halo (Meta AI–style)
+        Box(
+            modifier = Modifier
+                .size(64.dp)
+                .alpha(glowAlpha)
+                .rotate(ringRotation)
+                .clip(CircleShape)
+                .background(
+                    Brush.sweepGradient(SupportGradientColors)
+                )
+        )
+        Surface(
+            onClick = onClick,
+            shape = CircleShape,
+            color = Color.Transparent,
+            modifier = Modifier
+                .size(56.dp)
+                .shadow(8.dp, CircleShape, ambientColor = Color(0xFF3A7BD5), spotColor = Color(0xFF8B5CF6))
+                .testTag("inbox_support_agent_fab")
+        ) {
+            Box(contentAlignment = Alignment.Center) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .rotate(ringRotation)
+                        .clip(CircleShape)
+                        .background(Brush.sweepGradient(SupportGradientColors))
+                )
+                Box(
+                    modifier = Modifier
+                        .size(48.dp)
+                        .clip(CircleShape)
+                        .background(MaterialTheme.colorScheme.surface),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.AutoAwesome,
+                        contentDescription = "Open support assistant",
+                        tint = Color(0xFF3A7BD5),
+                        modifier = Modifier.size(26.dp)
+                    )
+                }
             }
         }
     }

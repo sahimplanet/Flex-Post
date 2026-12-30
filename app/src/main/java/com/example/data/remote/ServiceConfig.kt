@@ -18,6 +18,12 @@ object ServiceConfig {
     val mailchimpSubscribeEndpoint: String
         get() = BuildConfig.MAILCHIMP_SUBSCRIBE_ENDPOINT.trim()
 
+    val base44AppId: String
+        get() = BuildConfig.BASE44_APP_ID.trim()
+
+    const val base44ServerUrl: String = "https://app.base44.com"
+    const val base44AgentName: String = "support_agent"
+
     val isSupabaseConfigured: Boolean
         get() = supabaseUrl.startsWith("https://") &&
             !supabaseUrl.contains("YOUR_SUPABASE_URL") &&
@@ -37,4 +43,15 @@ object ServiceConfig {
     val isMailchimpConfigured: Boolean
         get() = mailchimpSubscribeEndpoint.startsWith("https://") &&
             !mailchimpSubscribeEndpoint.contains("YOUR_SUPABASE_EDGE_FUNCTION")
+
+    val isBase44Configured: Boolean
+        get() = isValidBase44AppId(base44AppId)
+
+    fun isValidBase44AppId(raw: String): Boolean {
+        val clean = raw.trim()
+        return clean.isNotBlank() &&
+            !clean.equals("PASTE_YOUR_APP_ID_HERE", ignoreCase = true) &&
+            !clean.contains("YOUR_BASE44_APP_ID", ignoreCase = true) &&
+            !clean.contains("PLACEHOLDER", ignoreCase = true)
+    }
 }

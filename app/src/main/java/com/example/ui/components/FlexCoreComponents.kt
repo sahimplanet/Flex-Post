@@ -45,7 +45,7 @@ import com.example.ui.theme.FlexThemeTokens
  * Per project versioning rule, increment by 00.96 on every pushed change (e.g., v. 00.00 -> v. 00.96).
  */
 object AppVersion {
-    const val CURRENT = "v. 18.24"
+    const val CURRENT = "v. 24.00"
 }
 
 @Composable

@@ -4,6 +4,7 @@ import com.example.data.model.FlexPost
 import com.example.data.model.PrivacySettings
 import com.example.data.model.ReplyScope
 import com.example.data.model.SocialPlatform
+import com.example.data.model.StoryItem
 import com.example.data.model.UserProfile
 import com.example.data.model.VisibilityScope
 import kotlinx.coroutines.Dispatchers
@@ -42,6 +43,18 @@ data class SendOtpOutcome(
     val usedPhoneChange: Boolean,
     val uncertainTimeout: Boolean = false,
     val noticeMessage: String? = null
+)
+
+data class LikesSnapshot(
+    val countsByPostId: Map<String, Int>,
+    val myLikedPostIds: Set<String>
+)
+
+data class FollowEdgesSnapshot(
+    val myFollowingIds: Set<String>,
+    val myFollowerIds: Set<String>,
+    val followersCountByUser: Map<String, Int>,
+    val followingCountByUser: Map<String, Int>
 )
 
 /**
@@ -393,7 +406,8 @@ class FlexRemoteClient(httpCacheDir: File? = null) {
         }
 
     // -------------------------------------------------------------------------
-    // Storage Uploads (Single Supabase bucket: "Media")
+    // Storage Uploads (Public-read Supabase bucket: "media")
+    // Path prefix is {userId}/{folder}/{filename} so auth.uid() RLS checks pass.
     // -------------------------------------------------------------------------
 
     suspend fun uploadMediaToBucket(
@@ -411,20 +425,25 @@ class FlexRemoteClient(httpCacheDir: File? = null) {
             val safeFolder = folder.trim('/').lowercase().ifBlank { if (isVideo) "videos" else "posts" }
             val resolvedName = fileName?.takeIf { it.isNotBlank() }
                 ?: "${System.currentTimeMillis()}_${java.util.UUID.randomUUID().toString().take(8)}.$ext"
-            val objectPath = "$safeFolder/${active.userId}/$resolvedName"
+            val objectPath = "${active.userId}/$safeFolder/$resolvedName"
+            val isOverwrite = !fileName.isNullOrBlank()
             val req = Request.Builder()
                 .url("${ServiceConfig.supabaseUrl}/storage/v1/object/$MEDIA_BUCKET/$objectPath")
                 .addHeader("apikey", ServiceConfig.supabaseAnonKey)
                 .addHeader("Authorization", "Bearer ${active.accessToken}")
                 .addHeader("Content-Type", contentType)
-                .addHeader("x-upsert", "true")
+                .addHeader("x-upsert", if (isOverwrite) "true" else "false")
                 .post(fileBytes.toRequestBody(contentType.toMediaType()))
                 .build()
             client.newCall(req).execute().use { res ->
                 if (!res.isSuccessful) {
                     val body = res.body?.string().orEmpty()
                     throw IllegalStateException(
-                        parseErrorMessage(body, if (isVideo) "Could not upload video." else "Could not upload photo.")
+                        formatSupabaseDiagnostic(
+                            stage = if (isVideo) "Video upload to '$MEDIA_BUCKET'" else "Photo upload to '$MEDIA_BUCKET'",
+                            httpCode = res.code,
+                            rawBody = body
+                        )
                     )
                 }
                 "${ServiceConfig.supabaseUrl}/storage/v1/object/public/$MEDIA_BUCKET/$objectPath"
@@ -447,20 +466,25 @@ class FlexRemoteClient(httpCacheDir: File? = null) {
             val safeFolder = folder.trim('/').lowercase().ifBlank { if (isVideo) "videos" else "posts" }
             val resolvedName = fileName?.takeIf { it.isNotBlank() }
                 ?: "${System.currentTimeMillis()}_${java.util.UUID.randomUUID().toString().take(8)}.$ext"
-            val objectPath = "$safeFolder/${active.userId}/$resolvedName"
+            val objectPath = "${active.userId}/$safeFolder/$resolvedName"
+            val isOverwrite = !fileName.isNullOrBlank()
             val req = Request.Builder()
                 .url("${ServiceConfig.supabaseUrl}/storage/v1/object/$MEDIA_BUCKET/$objectPath")
                 .addHeader("apikey", ServiceConfig.supabaseAnonKey)
                 .addHeader("Authorization", "Bearer ${active.accessToken}")
                 .addHeader("Content-Type", contentType)
-                .addHeader("x-upsert", "true")
+                .addHeader("x-upsert", if (isOverwrite) "true" else "false")
                 .post(file.asRequestBody(contentType.toMediaType()))
                 .build()
             client.newCall(req).execute().use { res ->
                 if (!res.isSuccessful) {
                     val body = res.body?.string().orEmpty()
                     throw IllegalStateException(
-                        parseErrorMessage(body, if (isVideo) "Could not upload video." else "Could not upload photo.")
+                        formatSupabaseDiagnostic(
+                            stage = if (isVideo) "Video upload to '$MEDIA_BUCKET'" else "Photo upload to '$MEDIA_BUCKET'",
+                            httpCode = res.code,
+                            rawBody = body
+                        )
                     )
                 }
                 "${ServiceConfig.supabaseUrl}/storage/v1/object/public/$MEDIA_BUCKET/$objectPath"
@@ -667,13 +691,72 @@ class FlexRemoteClient(httpCacheDir: File? = null) {
         }
     }
 
+    suspend fun fetchPublicProfilesByIds(ids: Set<String>): Result<Map<String, UserProfile>> =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                if (!ServiceConfig.isSupabaseConfigured) return@runCatching emptyMap()
+                val validIds = ids.filter { it.isNotBlank() && isUuidFormat(it) }.distinct()
+                if (validIds.isEmpty()) return@runCatching emptyMap()
+                val token = session?.accessToken ?: ServiceConfig.supabaseAnonKey
+                val inClause = validIds.joinToString(",")
+                val baseColumns = "id,handle,display_name,bio,avatar_url,banner_url,website,is_verified,is_private,following_visibility,followers_visibility,likes_visibility,reply_visibility"
+
+                fun exec(columns: String) = Request.Builder()
+                    .url("${ServiceConfig.supabaseUrl}/rest/v1/profiles?select=$columns&id=in.($inClause)")
+                    .applySupabaseHeaders(token)
+                    .get()
+                    .build()
+                    .let { req -> client.newCall(req).execute() }
+
+                val arr = exec("$baseColumns,social_links").use { res ->
+                    if (res.isSuccessful) {
+                        JSONArray(res.body?.string().orEmpty().ifBlank { "[]" })
+                    } else {
+                        exec(baseColumns).use { retryRes ->
+                            if (!retryRes.isSuccessful) return@runCatching emptyMap()
+                            JSONArray(retryRes.body?.string().orEmpty().ifBlank { "[]" })
+                        }
+                    }
+                }
+                buildMap {
+                    for (i in 0 until arr.length()) {
+                        val row = arr.optJSONObject(i) ?: continue
+                        val parsed = parseProfileJson(row)
+                        if (parsed.id.isNotBlank()) put(parsed.id, parsed)
+                    }
+                }
+            }
+        }
+
     suspend fun fetchProfiles(): Result<List<UserProfile>> = withContext(Dispatchers.IO) {
         runCatching {
-            val active = session ?: return@runCatching emptyList()
-            if (active.userId.isBlank() || !ServiceConfig.isSupabaseConfigured) return@runCatching emptyList()
-            // Strictly scope profile queries to the currently authenticated user ID
-            val own = fetchOwnProfile().getOrNull()
-            if (own != null) listOf(own) else emptyList()
+            if (!ServiceConfig.isSupabaseConfigured) return@runCatching emptyList()
+            val token = session?.accessToken ?: ServiceConfig.supabaseAnonKey
+            val baseColumns = "id,handle,display_name,bio,avatar_url,banner_url,website,is_verified,is_private,following_visibility,followers_visibility,likes_visibility,reply_visibility"
+            fun exec(columns: String) = Request.Builder()
+                .url("${ServiceConfig.supabaseUrl}/rest/v1/profiles?select=$columns&limit=200")
+                .applySupabaseHeaders(token)
+                .get()
+                .build()
+                .let { req -> client.newCall(req).execute() }
+
+            val arr = exec("$baseColumns,social_links").use { res ->
+                if (res.isSuccessful) {
+                    JSONArray(res.body?.string().orEmpty().ifBlank { "[]" })
+                } else {
+                    exec(baseColumns).use { retryRes ->
+                        if (!retryRes.isSuccessful) return@runCatching emptyList()
+                        JSONArray(retryRes.body?.string().orEmpty().ifBlank { "[]" })
+                    }
+                }
+            }
+            buildList {
+                for (i in 0 until arr.length()) {
+                    val row = arr.optJSONObject(i) ?: continue
+                    val parsed = parseProfileJson(row)
+                    if (parsed.id.isNotBlank()) add(parsed)
+                }
+            }
         }
     }
 
@@ -812,29 +895,80 @@ class FlexRemoteClient(httpCacheDir: File? = null) {
         withContext(Dispatchers.IO) {
             runCatching {
                 if (!ServiceConfig.isSupabaseConfigured) return@runCatching emptyList()
-                val token = session?.accessToken ?: ServiceConfig.supabaseAnonKey
-                val req = Request.Builder()
+                val initialToken = session?.accessToken ?: ServiceConfig.supabaseAnonKey
+                fun executeFetch(bearer: String, includeOrder: Boolean) = Request.Builder()
                     .url(
-                        "${ServiceConfig.supabaseUrl}/rest/v1/posts" +
-                            "?select=id,author_id,parent_post_id,content,topic,media_url,likes_count,reposts_count,replies_count,created_at" +
-                            "&order=created_at.desc&limit=150"
+                        if (includeOrder) "${ServiceConfig.supabaseUrl}/rest/v1/posts?select=*&order=created_at.desc&limit=150"
+                        else "${ServiceConfig.supabaseUrl}/rest/v1/posts?select=*&limit=150"
                     )
-                    .applySupabaseHeaders(token)
+                    .applySupabaseHeaders(bearer)
                     .get()
                     .build()
-                client.newCall(req).execute().use { res ->
-                    if (!res.isSuccessful) return@runCatching emptyList()
-                    val arr = JSONArray(res.body?.string().orEmpty().ifBlank { "[]" })
-                    buildList {
+                    .let { req -> client.newCall(req).execute() }
+
+                val rawJson = executeFetch(initialToken, includeOrder = true).use { res ->
+                    if (res.isSuccessful) {
+                        res.body?.string().orEmpty().ifBlank { "[]" }
+                    } else if (res.code == 401 && initialToken != ServiceConfig.supabaseAnonKey) {
+                        res.close()
+                        executeFetch(ServiceConfig.supabaseAnonKey, includeOrder = true).use { retryRes ->
+                            if (!retryRes.isSuccessful) {
+                                val errBody = retryRes.body?.string().orEmpty()
+                                throw IllegalStateException(
+                                    formatSupabaseDiagnostic("Load posts", retryRes.code, errBody)
+                                )
+                            }
+                            retryRes.body?.string().orEmpty().ifBlank { "[]" }
+                        }
+                    } else if (res.code == 400) {
+                        val errBody = res.body?.string().orEmpty()
+                        if (errBody.contains("created_at", ignoreCase = true)) {
+                            executeFetch(initialToken, includeOrder = false).use { retryRes ->
+                                if (!retryRes.isSuccessful) {
+                                    val retryErr = retryRes.body?.string().orEmpty()
+                                    throw IllegalStateException(
+                                        formatSupabaseDiagnostic("Load posts", retryRes.code, retryErr)
+                                    )
+                                }
+                                retryRes.body?.string().orEmpty().ifBlank { "[]" }
+                            }
+                        } else {
+                            throw IllegalStateException(
+                                formatSupabaseDiagnostic("Load posts", res.code, errBody)
+                            )
+                        }
+                    } else {
+                        val errBody = res.body?.string().orEmpty()
+                        throw IllegalStateException(
+                            formatSupabaseDiagnostic("Load posts", res.code, errBody)
+                        )
+                    }
+                }
+                val arr = JSONArray(rawJson)
+                buildList {
                         for (i in 0 until arr.length()) {
                             val o = arr.optJSONObject(i) ?: continue
                             val id = o.optString("id")
-                            val authorId = o.optString("author_id")
+                            val authorId = o.optNullableString("user_id") ?: o.optNullableString("author_id").orEmpty()
                             if (id.isBlank() || authorId.isBlank()) continue
                             val author = profilesById[authorId]
                             val createdMillis = parseIsoMillis(o.optString("created_at"))
-                            val rawMediaUrl = sanitizeRemoteMediaUrl(o.optNullableString("media_url"))
-                            val isVideo = isVideoUrl(rawMediaUrl)
+                            val rawMediaUrl = sanitizeRemoteMediaUrl(
+                                o.optNullableString("media_url") ?: o.optNullableString("media")
+                            )
+                            val rawMediaType = o.optNullableString("media_type")?.lowercase()
+                            val isVideo = when (rawMediaType) {
+                                "video" -> true
+                                "image" -> false
+                                else -> isVideoUrl(rawMediaUrl)
+                            }
+                            val resolvedMediaType = when {
+                                rawMediaUrl == null -> null
+                                isVideo -> "video"
+                                else -> "image"
+                            }
+                            val bodyText = o.optNullableString("caption") ?: o.optNullableString("content").orEmpty()
+                            val songName = o.optNullableString("song")
                             add(
                                 FlexPost(
                                     id = id,
@@ -847,17 +981,171 @@ class FlexRemoteClient(httpCacheDir: File? = null) {
                                     authorColorIndex = author?.avatarColorIndex ?: ((authorId.hashCode() and 0x7fffffff) % 6),
                                     authorVerified = author?.isVerified ?: false,
                                     parentPostId = o.optNullableString("parent_post_id"),
-                                    content = o.optString("content", ""),
+                                    content = bodyText,
                                     timestampLabel = formatRelativeTime(createdMillis),
                                     createdAtMillis = createdMillis,
                                     topic = o.optNullableString("topic"),
                                     mediaUriString = if (isVideo) null else rawMediaUrl,
                                     videoUriString = if (isVideo) rawMediaUrl else null,
                                     videoDurationSeconds = if (isVideo) 30 else 0,
+                                    mediaType = resolvedMediaType,
+                                    song = songName,
                                     baseLikesCount = o.optInt("likes_count", 0).coerceAtLeast(0),
                                     baseRepostsCount = o.optInt("reposts_count", 0).coerceAtLeast(0),
                                     baseRepliesCount = o.optInt("replies_count", 0).coerceAtLeast(0),
                                     authorLikesVisibility = author?.privacy?.likesVisibility ?: VisibilityScope.EVERYONE
+                                )
+                            )
+                        }
+                    }
+                }
+            }
+
+    suspend fun fetchRawPostAuthorIds(): Set<String> = withContext(Dispatchers.IO) {
+        if (!ServiceConfig.isSupabaseConfigured) return@withContext emptySet()
+        runCatching {
+            val token = session?.accessToken ?: ServiceConfig.supabaseAnonKey
+            val req = Request.Builder()
+                .url("${ServiceConfig.supabaseUrl}/rest/v1/posts?select=*&order=created_at.desc&limit=150")
+                .applySupabaseHeaders(token)
+                .get()
+                .build()
+            client.newCall(req).execute().use { res ->
+                if (!res.isSuccessful) return@runCatching emptySet()
+                val arr = JSONArray(res.body?.string().orEmpty().ifBlank { "[]" })
+                buildSet {
+                    for (i in 0 until arr.length()) {
+                        val o = arr.optJSONObject(i) ?: continue
+                        val uid = o.optNullableString("user_id") ?: o.optNullableString("author_id")
+                        if (!uid.isNullOrBlank()) add(uid)
+                    }
+                }
+            }
+        }.getOrDefault(emptySet())
+    }
+
+    suspend fun fetchLikesSnapshot(): Result<LikesSnapshot> = withContext(Dispatchers.IO) {
+        runCatching {
+            if (!ServiceConfig.isSupabaseConfigured) {
+                return@runCatching LikesSnapshot(emptyMap(), emptySet())
+            }
+            val token = session?.accessToken ?: ServiceConfig.supabaseAnonKey
+            val currentUserId = session?.userId
+
+            fun fetchFromTable(table: String): JSONArray? {
+                val req = Request.Builder()
+                    .url("${ServiceConfig.supabaseUrl}/rest/v1/$table?select=user_id,post_id&limit=10000")
+                    .applySupabaseHeaders(token)
+                    .get()
+                    .build()
+                return client.newCall(req).execute().use { res ->
+                    if (res.isSuccessful) {
+                        JSONArray(res.body?.string().orEmpty().ifBlank { "[]" })
+                    } else null
+                }
+            }
+
+            val arr = fetchFromTable("likes") ?: fetchFromTable("post_likes") ?: JSONArray()
+            val counts = HashMap<String, Int>()
+            val mine = HashSet<String>()
+            for (i in 0 until arr.length()) {
+                val row = arr.optJSONObject(i) ?: continue
+                val pid = row.optString("post_id")
+                val uid = row.optString("user_id")
+                if (pid.isNotBlank() && uid.isNotBlank()) {
+                    counts[pid] = (counts[pid] ?: 0) + 1
+                    if (currentUserId != null && uid == currentUserId) {
+                        mine.add(pid)
+                    }
+                }
+            }
+            LikesSnapshot(countsByPostId = counts, myLikedPostIds = mine)
+        }
+    }
+
+    suspend fun fetchFollowEdges(): Result<FollowEdgesSnapshot> = withContext(Dispatchers.IO) {
+        runCatching {
+            if (!ServiceConfig.isSupabaseConfigured) {
+                return@runCatching FollowEdgesSnapshot(emptySet(), emptySet(), emptyMap(), emptyMap())
+            }
+            val token = session?.accessToken ?: ServiceConfig.supabaseAnonKey
+            val currentUserId = session?.userId
+            val req = Request.Builder()
+                .url("${ServiceConfig.supabaseUrl}/rest/v1/follows?select=follower_id,following_id&limit=10000")
+                .applySupabaseHeaders(token)
+                .get()
+                .build()
+            client.newCall(req).execute().use { res ->
+                if (!res.isSuccessful) {
+                    throw IllegalStateException("Could not load follows.")
+                }
+                val arr = JSONArray(res.body?.string().orEmpty().ifBlank { "[]" })
+                val myFollowing = HashSet<String>()
+                val myFollowers = HashSet<String>()
+                val followersCount = HashMap<String, Int>()
+                val followingCount = HashMap<String, Int>()
+                for (i in 0 until arr.length()) {
+                    val row = arr.optJSONObject(i) ?: continue
+                    val followerId = row.optString("follower_id")
+                    val followingId = row.optString("following_id")
+                    if (followerId.isBlank() || followingId.isBlank()) continue
+                    followingCount[followerId] = (followingCount[followerId] ?: 0) + 1
+                    followersCount[followingId] = (followersCount[followingId] ?: 0) + 1
+                    if (currentUserId != null) {
+                        if (followerId == currentUserId) myFollowing.add(followingId)
+                        if (followingId == currentUserId) myFollowers.add(followerId)
+                    }
+                }
+                FollowEdgesSnapshot(
+                    myFollowingIds = myFollowing,
+                    myFollowerIds = myFollowers,
+                    followersCountByUser = followersCount,
+                    followingCountByUser = followingCount
+                )
+            }
+        }
+    }
+
+    suspend fun fetchStories(profilesById: Map<String, UserProfile>): Result<List<StoryItem>> =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                if (!ServiceConfig.isSupabaseConfigured) return@runCatching emptyList()
+                val token = session?.accessToken ?: ServiceConfig.supabaseAnonKey
+                val req = Request.Builder()
+                    .url("${ServiceConfig.supabaseUrl}/rest/v1/stories?select=*&order=created_at.desc&limit=200")
+                    .applySupabaseHeaders(token)
+                    .get()
+                    .build()
+                client.newCall(req).execute().use { res ->
+                    if (!res.isSuccessful) {
+                        return@runCatching emptyList()
+                    }
+                    val arr = JSONArray(res.body?.string().orEmpty().ifBlank { "[]" })
+                    buildList {
+                        for (i in 0 until arr.length()) {
+                            val o = arr.optJSONObject(i) ?: continue
+                            val id = o.optString("id")
+                            val userId = o.optNullableString("user_id") ?: o.optNullableString("author_id").orEmpty()
+                            if (id.isBlank() || userId.isBlank()) continue
+                            val author = profilesById[userId]
+                            val createdMillis = parseIsoMillis(o.optString("created_at"))
+                            add(
+                                StoryItem(
+                                    id = id,
+                                    authorId = userId,
+                                    authorName = author?.displayName ?: "Flex Member",
+                                    authorHandle = author?.handle ?: "flex",
+                                    authorInitials = author?.avatarInitials ?: "FX",
+                                    authorColorIndex = author?.avatarColorIndex ?: ((userId.hashCode() and 0x7fffffff) % 6),
+                                    authorAvatarRes = author?.avatarRes,
+                                    authorAvatarUriString = author?.avatarUriString,
+                                    caption = o.optString("caption", ""),
+                                    backgroundColorIndex = o.optInt("background_color_index", 0),
+                                    mediaUriString = sanitizeRemoteMediaUrl(
+                                        o.optNullableString("media_url") ?: o.optNullableString("media")
+                                    ),
+                                    timestampLabel = formatRelativeTime(createdMillis),
+                                    createdAtMillis = createdMillis
                                 )
                             )
                         }
@@ -914,34 +1202,75 @@ class FlexRemoteClient(httpCacheDir: File? = null) {
         content: String,
         topic: String?,
         parentPostId: String?,
-        mediaUrl: String? = null
+        mediaUrl: String? = null,
+        mediaType: String? = null,
+        song: String? = null
     ): Result<String?> = withContext(Dispatchers.IO) {
         runCatching {
-            val active = session ?: return@runCatching null
-            if (!ServiceConfig.isSupabaseConfigured) return@runCatching null
-            val safeMediaUrl = sanitizeRemoteMediaUrl(mediaUrl)
-            val json = JSONObject()
+            val active = session ?: throw IllegalStateException("Please sign in to publish a post.")
+            require(ServiceConfig.isSupabaseConfigured) { "Publishing is temporarily unavailable." }
+            val safeMediaUrl = requirePublicMediaUrlIfPresent(mediaUrl)
+            val resolvedMediaType = mediaType?.lowercase()?.takeIf { it == "image" || it == "video" }
+                ?: safeMediaUrl?.let { if (isVideoUrl(it)) "video" else "image" }
+            val cleanSong = song?.trim()?.takeIf { it.isNotBlank() }
+
+            fun executePost(payload: JSONObject) = Request.Builder()
+                .url("${ServiceConfig.supabaseUrl}/rest/v1/posts")
+                .applySupabaseHeaders(active.accessToken)
+                .addHeader("Prefer", "return=representation")
+                .post(payload.toString().toRequestBody(jsonMedia))
+                .build()
+                .let { req -> client.newCall(req).execute() }
+
+            val payload = JSONObject()
+                .put("user_id", active.userId)
                 .put("author_id", active.userId)
+                .put("caption", content)
                 .put("content", content)
                 .apply {
                     if (!topic.isNullOrBlank()) put("topic", topic)
                     if (!parentPostId.isNullOrBlank()) put("parent_post_id", parentPostId)
                     if (!safeMediaUrl.isNullOrBlank()) put("media_url", safeMediaUrl)
+                    if (resolvedMediaType != null) put("media_type", resolvedMediaType)
+                    if (cleanSong != null) put("song", cleanSong)
                 }
-            val req = Request.Builder()
-                .url("${ServiceConfig.supabaseUrl}/rest/v1/posts")
-                .applySupabaseHeaders(active.accessToken)
-                .addHeader("Prefer", "return=representation")
-                .post(json.toString().toRequestBody(jsonMedia))
-                .build()
-            client.newCall(req).execute().use { res ->
-                if (!res.isSuccessful) {
-                    val body = res.body?.string().orEmpty()
-                    throw IllegalStateException(parseErrorMessage(body, "Could not publish your post."))
+
+            val removableColumns = listOf("song", "topic", "media_type", "parent_post_id", "author_id", "user_id", "content", "caption")
+            repeat(8) {
+                executePost(payload).use { res ->
+                    if (res.isSuccessful) {
+                        val body = res.body?.string().orEmpty()
+                        return@runCatching runCatching {
+                            JSONArray(body).optJSONObject(0)?.optString("id")?.takeIf { it.isNotBlank() }
+                        }.getOrNull()
+                    }
+                    val errBody = res.body?.string().orEmpty()
+                    val missingCol = extractMissingColumnName(errBody)
+                    if (res.code == 400 && missingCol != null) {
+                        if (missingCol == "media_url" && payload.has("media_url") && !payload.has("media")) {
+                            val urlVal = payload.optString("media_url")
+                            payload.remove("media_url")
+                            payload.put("media", urlVal)
+                            return@repeat
+                        }
+                        if (missingCol in removableColumns && payload.has(missingCol)) {
+                            payload.remove(missingCol)
+                            return@repeat
+                        }
+                    }
+                    if (res.code == 400) {
+                        val found = removableColumns.firstOrNull { payload.has(it) && errBody.contains("'$it'", ignoreCase = true) }
+                        if (found != null) {
+                            payload.remove(found)
+                            return@repeat
+                        }
+                    }
+                    throw IllegalStateException(
+                        formatSupabaseDiagnostic("Save post to 'posts'", res.code, errBody)
+                    )
                 }
-                val body = res.body?.string().orEmpty()
-                runCatching { JSONArray(body).optJSONObject(0)?.optString("id")?.takeIf { it.isNotBlank() } }.getOrNull()
             }
+            throw IllegalStateException("Save post to 'posts' failed after adjusting schema columns.")
         }
     }
 
@@ -951,27 +1280,54 @@ class FlexRemoteClient(httpCacheDir: File? = null) {
         backgroundColorIndex: Int
     ): Result<String?> = withContext(Dispatchers.IO) {
         runCatching {
-            val active = session ?: return@runCatching null
-            if (active.userId.isBlank() || !ServiceConfig.isSupabaseConfigured) return@runCatching null
-            val safeMediaUrl = sanitizeRemoteMediaUrl(mediaUrl)
-            val json = JSONObject()
-                .put("author_id", active.userId)
+            val active = session ?: throw IllegalStateException("Please sign in to share a story.")
+            require(ServiceConfig.isSupabaseConfigured) { "Stories are temporarily unavailable." }
+            val safeMediaUrl = requirePublicMediaUrlIfPresent(mediaUrl)
+
+            fun exec(payload: JSONObject) = Request.Builder()
+                .url("${ServiceConfig.supabaseUrl}/rest/v1/stories")
+                .applySupabaseHeaders(active.accessToken)
+                .addHeader("Prefer", "return=representation")
+                .post(payload.toString().toRequestBody(jsonMedia))
+                .build()
+                .let { req -> client.newCall(req).execute() }
+
+            val payload = JSONObject()
+                .put("user_id", active.userId)
                 .put("caption", caption)
                 .put("background_color_index", backgroundColorIndex)
                 .apply {
                     if (!safeMediaUrl.isNullOrBlank()) put("media_url", safeMediaUrl)
                 }
-            val req = Request.Builder()
-                .url("${ServiceConfig.supabaseUrl}/rest/v1/stories")
-                .applySupabaseHeaders(active.accessToken)
-                .addHeader("Prefer", "return=representation")
-                .post(json.toString().toRequestBody(jsonMedia))
-                .build()
-            client.newCall(req).execute().use { res ->
-                if (!res.isSuccessful) return@runCatching null
-                val body = res.body?.string().orEmpty()
-                runCatching { JSONArray(body).optJSONObject(0)?.optString("id")?.takeIf { it.isNotBlank() } }.getOrNull()
+
+            val optionalCols = listOf("caption", "background_color_index")
+            repeat(4) {
+                exec(payload).use { res ->
+                    if (res.isSuccessful) {
+                        val body = res.body?.string().orEmpty()
+                        return@runCatching runCatching {
+                            JSONArray(body).optJSONObject(0)?.optString("id")?.takeIf { it.isNotBlank() }
+                        }.getOrNull()
+                    }
+                    val errBody = res.body?.string().orEmpty()
+                    val missingCol = extractMissingColumnName(errBody)
+                    if (res.code == 400 && missingCol != null) {
+                        if (missingCol == "user_id" && payload.has("user_id") && !payload.has("author_id")) {
+                            payload.remove("user_id")
+                            payload.put("author_id", active.userId)
+                            return@repeat
+                        }
+                        if (missingCol in optionalCols && payload.has(missingCol)) {
+                            payload.remove(missingCol)
+                            return@repeat
+                        }
+                    }
+                    throw IllegalStateException(
+                        formatSupabaseDiagnostic("Save story to 'stories'", res.code, errBody)
+                    )
+                }
             }
+            throw IllegalStateException("Save story to 'stories' failed after adjusting schema columns.")
         }
     }
 
@@ -980,11 +1336,20 @@ class FlexRemoteClient(httpCacheDir: File? = null) {
             val active = session ?: return@runCatching
             if (!ServiceConfig.isSupabaseConfigured) return@runCatching
             val req = Request.Builder()
-                .url("${ServiceConfig.supabaseUrl}/rest/v1/posts?id=eq.$postId&author_id=eq.${active.userId}")
+                .url("${ServiceConfig.supabaseUrl}/rest/v1/posts?id=eq.$postId&user_id=eq.${active.userId}")
                 .applySupabaseHeaders(active.accessToken)
                 .delete()
                 .build()
-            client.newCall(req).execute().use { }
+            client.newCall(req).execute().use { res ->
+                if (!res.isSuccessful && res.code == 400) {
+                    val fallbackReq = Request.Builder()
+                        .url("${ServiceConfig.supabaseUrl}/rest/v1/posts?id=eq.$postId&author_id=eq.${active.userId}")
+                        .applySupabaseHeaders(active.accessToken)
+                        .delete()
+                        .build()
+                    client.newCall(fallbackReq).execute().use { }
+                }
+            }
         }
     }
 
@@ -1026,7 +1391,7 @@ class FlexRemoteClient(httpCacheDir: File? = null) {
     )
 
     suspend fun toggleLike(postId: String, liked: Boolean): Result<Unit> =
-        togglePostUserJoinTable("post_likes", postId, liked)
+        togglePostUserJoinTable("likes", postId, liked)
 
     suspend fun toggleRepost(postId: String, reposted: Boolean): Result<Unit> =
         togglePostUserJoinTable("post_reposts", postId, reposted)
@@ -1090,7 +1455,12 @@ class FlexRemoteClient(httpCacheDir: File? = null) {
                         .delete()
                         .build()
                 }
-                client.newCall(req).execute().use { }
+                client.newCall(req).execute().use { res ->
+                    if (!res.isSuccessful && res.code != 409) {
+                        val body = res.body?.string().orEmpty()
+                        throw IllegalStateException(parseErrorMessage(body, "Could not update follow status."))
+                    }
+                }
             }
         }
 
@@ -1291,22 +1661,73 @@ class FlexRemoteClient(httpCacheDir: File? = null) {
         return sanitizeUserMessage(extracted, fallback)
     }
 
+    private fun extractMissingColumnName(rawBody: String): String? {
+        val patterns = listOf(
+            Regex("""Could not find the '([^']+)' column""", RegexOption.IGNORE_CASE),
+            Regex("""column ["']?([a-zA-Z0-9_]+)["']? of relation""", RegexOption.IGNORE_CASE),
+            Regex("""column ["']?([a-zA-Z0-9_]+)["']? does not exist""", RegexOption.IGNORE_CASE)
+        )
+        for (regex in patterns) {
+            val match = regex.find(rawBody)?.groupValues?.getOrNull(1)
+            if (!match.isNullOrBlank()) return match
+        }
+        return null
+    }
+
     companion object {
         const val OAUTH_REDIRECT_URI = "com.aistudio.flexsocial.qxvktr://login-callback"
-        const val MEDIA_BUCKET = "Media"
+        const val MEDIA_BUCKET = "media"
+
+        fun formatSupabaseDiagnostic(stage: String, httpCode: Int, rawBody: String): String {
+            val parsed = runCatching {
+                val obj = JSONObject(rawBody)
+                val code = obj.optString("code").ifBlank { obj.optString("statusCode") }
+                val message = obj.optString("message")
+                    .ifBlank { obj.optString("error_description") }
+                    .ifBlank { obj.optString("msg") }
+                    .ifBlank { obj.optString("error") }
+                val hint = obj.optString("hint")
+                val details = obj.optString("details")
+                buildString {
+                    if (code.isNotBlank()) append("[$code] ")
+                    if (message.isNotBlank()) append(message)
+                    if (details.isNotBlank() && details != "null" && details != message) append(" — $details")
+                    if (hint.isNotBlank() && hint != "null") append(" (hint: $hint)")
+                }.trim()
+            }.getOrDefault("")
+            val finalDetail = parsed.ifBlank { rawBody.trim().take(240) }.ifBlank { "No error details returned." }
+            val fullMessage = "$stage failed (HTTP $httpCode): $finalDetail"
+            runCatching { android.util.Log.e("FlexSupabase", fullMessage) }
+            return fullMessage
+        }
+
+        private val uuidRegex =
+            Regex("^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$")
+
+        fun isUuidFormat(value: String): Boolean = uuidRegex.matches(value)
 
         fun sanitizeRemoteMediaUrl(raw: String?): String? {
             val clean = raw?.trim().orEmpty()
             if (clean.isBlank()) return null
+            if (clean.any { it.isWhitespace() }) return null
             if (clean.startsWith("data:", ignoreCase = true)) return null
+            if (clean.startsWith("content:", ignoreCase = true)) return null
+            if (clean.startsWith("file:", ignoreCase = true)) return null
             if (!clean.startsWith("https://", ignoreCase = true)) return null
             return clean
+        }
+
+        fun requirePublicMediaUrlIfPresent(raw: String?): String? {
+            val trimmed = raw?.trim().orEmpty()
+            if (trimmed.isEmpty()) return null
+            return sanitizeRemoteMediaUrl(trimmed)
+                ?: throw IllegalArgumentException("Media must be uploaded to the media storage bucket. Only public HTTPS URLs can be saved.")
         }
 
         fun isVideoUrl(raw: String?): Boolean {
             val clean = raw?.substringBefore("?")?.lowercase().orEmpty()
             if (clean.isBlank()) return false
-            return "/media/videos/" in clean ||
+            return "/videos/" in clean ||
                 clean.endsWith(".mp4") ||
                 clean.endsWith(".mov") ||
                 clean.endsWith(".webm") ||

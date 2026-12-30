@@ -53,7 +53,6 @@ import com.example.data.remote.FlexRemoteClient
 import com.example.data.remote.ServiceConfig
 import com.example.data.remote.SupabaseAuthManager
 import com.example.data.remote.SupabaseAuthManager.toFlexSession
-import com.example.data.repository.FlexStarterData
 import io.github.jan.supabase.auth.status.SessionStatus
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -80,17 +79,8 @@ class FlexViewModel(application: Application) : AndroidViewModel(application) {
 
     private val _uiState = MutableStateFlow(
         FlexUiState(
-            profiles = FlexStarterData.profiles,
-            posts = FlexStarterData.posts,
-            followingUserIds = setOf("u_maya", "u_devon"),
-            followerUserIds = setOf("u_maya", "u_devon", "u_elena"),
-            activityItems = FlexStarterData.activityItems,
-            friendActivities = FlexStarterData.starterFriendActivities,
-            stories = FlexStarterData.starterStories,
-            conversations = FlexStarterData.starterConversations,
-            trendingTopics = FlexStarterData.trendingTopics,
             isSupabaseConfigured = ServiceConfig.isSupabaseConfigured,
-            isTwilioConfigured = ServiceConfig.isTwilioConfigured || ServiceConfig.isSupabaseConfigured,
+            isTwilioConfigured = if (ServiceConfig.isSupabaseConfigured) true else ServiceConfig.isTwilioConfigured,
             isMailchimpConfigured = ServiceConfig.isMailchimpConfigured
         )
     )
@@ -164,11 +154,15 @@ class FlexViewModel(application: Application) : AndroidViewModel(application) {
             val cachedStories = cacheStore.loadStories()
             val cachedSession = cacheStore.loadSession()
 
-            if (cachedCustomTabs.isNotEmpty() || cachedStories.isNotEmpty()) {
+            if (cachedCustomTabs.isNotEmpty() || (!ServiceConfig.isSupabaseConfigured && cachedStories.isNotEmpty())) {
                 _uiState.update { state ->
                     val builtIns = state.customFeedTabs.filter { it.isBuiltIn }
                     val mergedTabs = (builtIns + cachedCustomTabs).distinctBy { it.id }
-                    val mergedStories = (cachedStories + state.stories).distinctBy { it.id }
+                    val mergedStories = if (ServiceConfig.isSupabaseConfigured) {
+                        state.stories
+                    } else {
+                        (cachedStories + state.stories).distinctBy { it.id }
+                    }
                     state.copy(
                         customFeedTabs = mergedTabs,
                         stories = mergedStories
@@ -193,21 +187,29 @@ class FlexViewModel(application: Application) : AndroidViewModel(application) {
                 activeUserIdForPrefs = restoredProfile.id
                 val engagement = cacheStore.loadEngagement(restoredProfile.id)
                 _uiState.update { state ->
-                    val mergedProfiles = mergeProfiles(cachedProfiles, state.profiles, restoredProfile)
-                    val mergedPosts = if (cachedPosts.isNotEmpty()) cachedPosts else state.posts
+                    val mergedProfiles = if (ServiceConfig.isSupabaseConfigured) {
+                        mergeProfiles(cachedProfiles.filterNot { it.id.startsWith("u_") }, emptyList(), restoredProfile)
+                    } else {
+                        mergeProfiles(cachedProfiles, state.profiles, restoredProfile)
+                    }
+                    val mergedPosts = if (ServiceConfig.isSupabaseConfigured) {
+                        cachedPosts.filter { isUuid(it.id) }
+                    } else if (cachedPosts.isNotEmpty()) {
+                        cachedPosts
+                    } else state.posts
                     state.copy(
                         currentUser = restoredProfile,
                         profiles = mergedProfiles,
                         posts = mergedPosts,
-                        likedPostIds = engagement.likedPostIds,
+                        likedPostIds = if (ServiceConfig.isSupabaseConfigured) emptySet() else engagement.likedPostIds,
                         repostedPostIds = engagement.repostedPostIds,
                         bookmarkedPostIds = engagement.bookmarkedPostIds,
-                        followingUserIds = if (engagement.followingUserIds.isNotEmpty()) engagement.followingUserIds else state.followingUserIds,
+                        followingUserIds = if (ServiceConfig.isSupabaseConfigured) emptySet() else engagement.followingUserIds,
                         blockedUsers = engagement.blockedUsers,
                         reports = engagement.reports
                     )
                 }
-            } else {
+            } else if (!ServiceConfig.isSupabaseConfigured) {
                 val engagement = cacheStore.loadEngagement(null)
                 _uiState.update { state ->
                     val mergedProfiles = if (cachedProfiles.isNotEmpty()) {
@@ -277,11 +279,12 @@ class FlexViewModel(application: Application) : AndroidViewModel(application) {
                             _uiState.update { state ->
                                 state.copy(
                                     currentUser = restored,
-                                    profiles = mergeProfiles(cachedProfilesMap.values.toList(), state.profiles, restored),
-                                    likedPostIds = engagement.likedPostIds,
+                                    profiles = mergeProfiles(cachedProfilesMap.values.toList(), emptyList(), restored),
+                                    likedPostIds = emptySet(),
                                     repostedPostIds = engagement.repostedPostIds,
                                     bookmarkedPostIds = engagement.bookmarkedPostIds,
-                                    followingUserIds = if (engagement.followingUserIds.isNotEmpty()) engagement.followingUserIds else state.followingUserIds,
+                                    followingUserIds = emptySet(),
+                                    followerUserIds = emptySet(),
                                     blockedUsers = engagement.blockedUsers,
                                     reports = engagement.reports
                                 )
@@ -336,90 +339,116 @@ class FlexViewModel(application: Application) : AndroidViewModel(application) {
             }
         }
 
-        val activeUserAfterProfiles = currentUser?.let { cu ->
-            cachedProfilesMap[cu.id]?.copy(
-                email = cu.email ?: cachedProfilesMap[cu.id]?.email,
-                authProvider = cu.authProvider
-            ) ?: cu
+        // Load public profiles so posts/stories from other users always display real names & avatars
+        val remoteProfilesList = remote.fetchProfiles().getOrDefault(emptyList())
+        val authorIdsFromPosts = remote.fetchRawPostAuthorIds()
+        val missingIds = authorIdsFromPosts.filter { id -> remoteProfilesList.none { it.id == id } }.toSet()
+        val extraProfilesMap = if (missingIds.isNotEmpty()) {
+            remote.fetchPublicProfilesByIds(missingIds).getOrDefault(emptyMap())
+        } else emptyMap()
+
+        val allProfilesMap = HashMap<String, UserProfile>()
+        cachedProfilesMap.values.filterNot { it.id.startsWith("u_") }.forEach { allProfilesMap[it.id] = it }
+        remoteProfilesList.forEach { p -> allProfilesMap[p.id] = p }
+        extraProfilesMap.forEach { (id, p) -> allProfilesMap[id] = p }
+
+        // Load exact follow rows from Supabase (no defaults — new users start with 0/0)
+        val followEdgesResult = remote.fetchFollowEdges()
+        val followEdges = followEdgesResult.getOrNull()
+
+        // Apply exact follower/following counts onto every loaded profile
+        if (followEdges != null) {
+            allProfilesMap.keys.toList().forEach { uid ->
+                val p = allProfilesMap[uid] ?: return@forEach
+                allProfilesMap[uid] = p.copy(
+                    followersCount = followEdges.followersCountByUser[uid] ?: 0,
+                    followingCount = followEdges.followingCountByUser[uid] ?: 0
+                )
+            }
         }
 
-        val likedIds = if (remote.session != null) {
-            remote.fetchUserPostIdsFromTable("post_likes").getOrNull()
-        } else null
+        val activeUserAfterProfiles = currentUser?.let { cu ->
+            val base = allProfilesMap[cu.id] ?: cachedProfilesMap[cu.id] ?: cu
+            base.copy(
+                email = cu.email ?: base.email,
+                authProvider = cu.authProvider,
+                followersCount = followEdges?.followersCountByUser?.get(cu.id) ?: 0,
+                followingCount = followEdges?.followingCountByUser?.get(cu.id) ?: 0
+            ).also {
+                cachedProfilesMap[cu.id] = it
+                allProfilesMap[cu.id] = it
+            }
+        }
+
+        // Load posts newest-first from Supabase (never fall back to hardcoded starter posts!)
+        val postsResult = remote.fetchPosts(allProfilesMap)
+        val fetchedPostsRaw = postsResult.getOrNull()
+
+        // Load real like counts & current user's liked post IDs from `likes` table
+        val likesSnapshot = remote.fetchLikesSnapshot().getOrNull()
+        val effectiveLiked = likesSnapshot?.myLikedPostIds ?: _uiState.value.likedPostIds
+
+        // Load stories from Supabase
+        val remoteStories = remote.fetchStories(allProfilesMap).getOrNull()
+
         val repostedIds = if (remote.session != null) {
             remote.fetchUserPostIdsFromTable("post_reposts").getOrNull()
-        } else null
+        } else emptySet()
         val bookmarkedIds = if (remote.session != null) {
             remote.fetchUserPostIdsFromTable("bookmarks").getOrNull()
-        } else null
-        val remoteFollowingIds = if (remote.session != null) {
-            remote.fetchUserFollowingIds().getOrNull()
-        } else null
-
-        val allProfilesMap = HashMap<String, UserProfile>(cachedProfilesMap).apply {
-            FlexStarterData.profiles.forEach { putIfAbsent(it.id, it) }
-            activeUserAfterProfiles?.let { put(it.id, it) }
-        }
-
-        val fetchedPostsRaw = remote.fetchPosts(allProfilesMap).getOrDefault(emptyList())
-        val effectiveLiked = likedIds ?: _uiState.value.likedPostIds
-        val effectiveReposted = repostedIds ?: _uiState.value.repostedPostIds
-        val effectiveBookmarked = bookmarkedIds ?: _uiState.value.bookmarkedPostIds
-
-        // Subtract the current user's own single like/repost from the server total
-        // because FlexUiState.likesCountFor adds +1 when post.id is in likedPostIds.
-        val normalizedRemotePosts = fetchedPostsRaw.map { post ->
-            val adjustedLikes = (post.baseLikesCount - if (post.id in effectiveLiked) 1 else 0).coerceAtLeast(0)
-            val adjustedReposts = (post.baseRepostsCount - if (post.id in effectiveReposted) 1 else 0).coerceAtLeast(0)
-            post.copy(
-                baseLikesCount = adjustedLikes,
-                baseRepostsCount = adjustedReposts
-            )
-        }
+        } else emptySet()
 
         _uiState.update { state ->
-            val remoteIds = normalizedRemotePosts.map { it.id }.toSet()
-            // Preserve any locally-authored posts that haven't received a server UUID yet
-            val localUserPosts = state.posts.filter { p ->
-                p.id !in remoteIds && !isUuid(p.id) && p.authorId == activeUserAfterProfiles?.id
-            }
-            val starterFallback = if (normalizedRemotePosts.isEmpty()) {
-                state.posts.filter { it.id !in remoteIds }
-            } else emptyList()
-            val finalPosts = (localUserPosts + normalizedRemotePosts + starterFallback)
-                .distinctBy { it.id }
-                .sortedByDescending { it.createdAtMillis }
-                .map { post ->
-                    val author = allProfilesMap[post.authorId]
-                    if (author != null) {
+            val finalPosts = if (fetchedPostsRaw != null) {
+                fetchedPostsRaw
+                    .distinctBy { it.id }
+                    .sortedByDescending { it.createdAtMillis }
+                    .map { post ->
+                        val author = allProfilesMap[post.authorId]
+                        val liveTotalLikes = likesSnapshot?.countsByPostId?.get(post.id) ?: post.baseLikesCount
+                        // FlexUiState.likesCountFor adds +1 when post.id is in likedPostIds
+                        val adjustedBaseLikes = (liveTotalLikes - if (post.id in effectiveLiked) 1 else 0).coerceAtLeast(0)
+                        val adjustedReposts = (post.baseRepostsCount - if (repostedIds != null && post.id in repostedIds) 1 else 0).coerceAtLeast(0)
                         post.copy(
-                            authorName = author.displayName,
-                            authorHandle = author.handle,
-                            authorAvatarUriString = author.avatarUriString ?: post.authorAvatarUriString,
-                            authorVerified = author.isVerified,
-                            authorLikesVisibility = author.privacy.likesVisibility
+                            authorName = author?.displayName ?: post.authorName,
+                            authorHandle = author?.handle ?: post.authorHandle,
+                            authorAvatarUriString = author?.avatarUriString ?: post.authorAvatarUriString,
+                            authorInitials = author?.avatarInitials ?: post.authorInitials,
+                            authorVerified = author?.isVerified ?: post.authorVerified,
+                            authorLikesVisibility = author?.privacy?.likesVisibility ?: post.authorLikesVisibility,
+                            baseLikesCount = adjustedBaseLikes,
+                            baseRepostsCount = adjustedReposts
                         )
-                    } else post
-                }
+                    }
+            } else {
+                state.posts
+            }
 
-            val finalProfiles = mergeProfiles(
-                remoteProfiles = cachedProfilesMap.values.toList(),
-                existing = state.profiles,
-                currentUser = activeUserAfterProfiles
-            )
+            val finalProfiles = allProfilesMap.values.toList()
+                .sortedWith(compareByDescending<UserProfile> { it.id == activeUserAfterProfiles?.id }.thenBy { it.handle })
 
             state.copy(
                 currentUser = activeUserAfterProfiles,
                 profiles = finalProfiles,
                 posts = finalPosts,
+                stories = remoteStories ?: state.stories,
                 likedPostIds = effectiveLiked,
-                repostedPostIds = effectiveReposted,
-                bookmarkedPostIds = effectiveBookmarked,
-                followingUserIds = remoteFollowingIds?.takeIf { it.isNotEmpty() } ?: state.followingUserIds,
-                isSyncing = false
+                repostedPostIds = repostedIds ?: state.repostedPostIds,
+                bookmarkedPostIds = bookmarkedIds ?: state.bookmarkedPostIds,
+                followingUserIds = followEdges?.myFollowingIds ?: emptySet(),
+                followerUserIds = followEdges?.myFollowerIds ?: emptySet(),
+                isSyncing = false,
+                snackbarMessage = postsResult.exceptionOrNull()?.message ?: state.snackbarMessage
             )
         }
         persistAllToCache()
+    }
+
+    fun loadUserProfileData(userId: String) {
+        if (!ServiceConfig.isSupabaseConfigured || userId.isBlank()) return
+        viewModelScope.launch {
+            syncFromRemote()
+        }
     }
 
     private fun persistAllToCache() {
@@ -1849,13 +1878,20 @@ class FlexViewModel(application: Application) : AndroidViewModel(application) {
         _uiState.update { state ->
             state.copy(
                 currentUser = null,
+                profiles = if (ServiceConfig.isSupabaseConfigured) emptyList() else state.profiles,
+                posts = if (ServiceConfig.isSupabaseConfigured) emptyList() else state.posts,
+                stories = if (ServiceConfig.isSupabaseConfigured) emptyList() else state.stories,
                 likedPostIds = emptySet(),
                 repostedPostIds = emptySet(),
                 bookmarkedPostIds = emptySet(),
+                followingUserIds = emptySet(),
+                followerUserIds = emptySet(),
                 blockedUsers = emptyList(),
                 reports = emptyList(),
                 quoteTargetPost = null,
                 phoneLink = PhoneLinkState(),
+                isUploadingPost = false,
+                uploadPostError = null,
                 authPrompt = AuthPromptState(lastAccount = lastAccount),
                 snackbarMessage = snackbarMessage
             )
@@ -1924,11 +1960,14 @@ class FlexViewModel(application: Application) : AndroidViewModel(application) {
                 val mergedProfiles = mergeProfiles(cachedProfilesMap.values.toList(), state.profiles, profile)
                 state.copy(
                     currentUser = profile,
-                    profiles = mergedProfiles,
-                    likedPostIds = engagement.likedPostIds,
+                    profiles = if (ServiceConfig.isSupabaseConfigured) listOf(profile) else mergedProfiles,
+                    posts = if (ServiceConfig.isSupabaseConfigured) emptyList() else state.posts,
+                    stories = if (ServiceConfig.isSupabaseConfigured) emptyList() else state.stories,
+                    likedPostIds = if (ServiceConfig.isSupabaseConfigured) emptySet() else engagement.likedPostIds,
                     repostedPostIds = engagement.repostedPostIds,
                     bookmarkedPostIds = engagement.bookmarkedPostIds,
-                    followingUserIds = if (engagement.followingUserIds.isNotEmpty()) engagement.followingUserIds else state.followingUserIds,
+                    followingUserIds = if (ServiceConfig.isSupabaseConfigured) emptySet() else engagement.followingUserIds,
+                    followerUserIds = emptySet(),
                     blockedUsers = engagement.blockedUsers,
                     reports = engagement.reports,
                     authPrompt = AuthPromptState(isVisible = false, lastAccount = lastAccountInfo ?: state.authPrompt.lastAccount),
@@ -2095,7 +2134,7 @@ class FlexViewModel(application: Application) : AndroidViewModel(application) {
             _uiState.update {
                 it.copy(
                     isRefreshing = false,
-                    snackbarMessage = "Timeline refreshed"
+                    snackbarMessage = it.snackbarMessage ?: "Timeline refreshed"
                 )
             }
         }
@@ -2183,9 +2222,40 @@ class FlexViewModel(application: Application) : AndroidViewModel(application) {
             state.copy(likedPostIds = updatedLikes)
         }
         persistAllToCache()
-        viewModelScope.launch {
-            if (ServiceConfig.isSupabaseConfigured && isUuid(post.id)) {
-                remote.toggleLike(post.id, nextLiked)
+        if (ServiceConfig.isSupabaseConfigured && isUuid(post.id)) {
+            viewModelScope.launch {
+                remote.toggleLike(post.id, nextLiked).fold(
+                    onSuccess = {
+                        // Re-sync live count from `likes` table so count stays exact across users
+                        remote.fetchLikesSnapshot().onSuccess { snapshot ->
+                            _uiState.update { state ->
+                                state.copy(
+                                    likedPostIds = snapshot.myLikedPostIds,
+                                    posts = state.posts.map { p ->
+                                        val serverCount = snapshot.countsByPostId[p.id] ?: 0
+                                        val adjustedBase = (serverCount - if (p.id in snapshot.myLikedPostIds) 1 else 0).coerceAtLeast(0)
+                                        p.copy(baseLikesCount = adjustedBase)
+                                    }
+                                )
+                            }
+                            persistAllToCache()
+                        }
+                    },
+                    onFailure = { err ->
+                        // Revert optimistic UI update if DB write failed
+                        _uiState.update { state ->
+                            val revertedLikes = if (currentlyLiked) state.likedPostIds + post.id else state.likedPostIds - post.id
+                            state.copy(
+                                likedPostIds = revertedLikes,
+                                snackbarMessage = FlexRemoteClient.sanitizeUserMessage(
+                                    err.message,
+                                    "Could not update like. Please try again."
+                                )
+                            )
+                        }
+                        persistAllToCache()
+                    }
+                )
             }
         }
     }
@@ -2307,51 +2377,81 @@ class FlexViewModel(application: Application) : AndroidViewModel(application) {
             )
         }
 
-        _uiState.update { state ->
-            state.copy(
-                posts = newPosts + state.posts,
-                quoteTargetPost = null,
-                snackbarMessage = if (cleanParts.size > 1) "Thread (${cleanParts.size} parts) posted!" else "Posted to Flex!"
-            )
+        if (!ServiceConfig.isSupabaseConfigured) {
+            _uiState.update { state ->
+                state.copy(
+                    posts = newPosts + state.posts,
+                    quoteTargetPost = null,
+                    snackbarMessage = if (cleanParts.size > 1) "Thread (${cleanParts.size} parts) posted!" else "Posted to Flex!"
+                )
+            }
+            persistAllToCache()
+            return true
         }
-        persistAllToCache()
 
+        _uiState.update { it.copy(quoteTargetPost = null, isUploadingPost = true, uploadPostError = null) }
         viewModelScope.launch {
-            if (ServiceConfig.isSupabaseConfigured) {
+            if (remote.fetchOwnProfile().getOrNull() == null) {
                 remote.upsertProfile(user)
-                var uploadedMediaUrl: String? = null
-                if (mediaUri != null) {
-                    val saved = copyPickedImageToInternal(mediaUri, prefix = "post", maxDimension = 1280)
-                    if (saved != null) {
-                        val bytes = runCatching { File(saved.path).readBytes() }.getOrNull()
-                        if (bytes != null) {
-                            uploadedMediaUrl = remote.uploadMediaToBucket("posts", bytes, saved.contentType).getOrNull()
-                        }
-                    }
+            }
+            var uploadedMediaUrl: String? = null
+            if (mediaUri != null) {
+                val saved = copyPickedImageToInternal(mediaUri, prefix = "post", maxDimension = 1440)
+                if (saved == null) {
+                    val msg = "Could not prepare photo for upload. Please try another image."
+                    _uiState.update { it.copy(isUploadingPost = false, uploadPostError = msg, snackbarMessage = msg) }
+                    return@launch
                 }
-                var serverRootId: String? = null
-                newPosts.forEachIndexed { idx, p ->
-                    val parentForDb = if (idx == 0) null else serverRootId
-                    val mediaForDb = if (idx == 0) uploadedMediaUrl else null
-                    val createdId = remote.insertPost(p.content, p.topic, parentForDb, mediaForDb).getOrNull()
-                    if (idx == 0) serverRootId = createdId
-                    if (!createdId.isNullOrBlank()) {
-                        _uiState.update { state ->
-                            state.copy(
-                                posts = state.posts.map { existing ->
-                                    if (existing.id == p.id) {
-                                        existing.copy(
-                                            id = createdId,
-                                            parentPostId = parentForDb,
-                                            mediaUriString = mediaForDb ?: existing.mediaUriString
-                                        )
-                                    } else existing
-                                }
-                            )
-                        }
-                    }
+                val bytes = withContext(Dispatchers.IO) { runCatching { File(saved.path).readBytes() }.getOrNull() }
+                if (bytes == null || bytes.isEmpty()) {
+                    val msg = "Selected photo could not be read. Please try again."
+                    _uiState.update { it.copy(isUploadingPost = false, uploadPostError = msg, snackbarMessage = msg) }
+                    return@launch
                 }
-                persistAllToCache()
+                val uploadRes = remote.uploadMediaToBucket("posts", bytes, saved.contentType)
+                uploadedMediaUrl = uploadRes.getOrElse { err ->
+                    val msg = err.message?.takeIf { it.isNotBlank() }
+                        ?: "Photo upload failed. Please check storage setup and try again."
+                    _uiState.update { it.copy(isUploadingPost = false, uploadPostError = msg, snackbarMessage = msg) }
+                    return@launch
+                }
+            }
+
+            var serverRootId: String? = null
+            var failedMessage: String? = null
+            newPosts.forEachIndexed { idx, p ->
+                if (failedMessage != null) return@forEachIndexed
+                val parentForDb = if (idx == 0) null else serverRootId
+                val mediaForDb = if (idx == 0) uploadedMediaUrl else null
+                val mediaTypeForDb = if (mediaForDb != null) "image" else null
+                remote.insertPost(
+                    content = p.content,
+                    topic = p.topic,
+                    parentPostId = parentForDb,
+                    mediaUrl = mediaForDb,
+                    mediaType = mediaTypeForDb
+                ).fold(
+                    onSuccess = { createdId ->
+                        if (idx == 0) serverRootId = createdId
+                    },
+                    onFailure = { err ->
+                        failedMessage = err.message?.takeIf { it.isNotBlank() }
+                            ?: "Could not publish your post. Please try again."
+                    }
+                )
+            }
+
+            if (failedMessage != null) {
+                _uiState.update { it.copy(isUploadingPost = false, uploadPostError = failedMessage, snackbarMessage = failedMessage) }
+            } else {
+                _uiState.update {
+                    it.copy(
+                        isUploadingPost = false,
+                        uploadPostError = null,
+                        snackbarMessage = if (cleanParts.size > 1) "Thread (${cleanParts.size} parts) posted!" else "Posted to Flex!"
+                    )
+                }
+                syncFromRemote()
             }
         }
         return true
@@ -2369,6 +2469,144 @@ class FlexViewModel(application: Application) : AndroidViewModel(application) {
                 retriever.release()
             }
         }.getOrDefault(0)
+    }
+
+    fun clearUploadPostError() {
+        _uiState.update { it.copy(uploadPostError = null) }
+    }
+
+    /**
+     * Uploads a picked photo or video to Supabase Storage bucket "media",
+     * inserts the row into `posts` with (user_id, media_url, media_type, caption, song),
+     * shows loading state while uploading, and returns a clear error on failure.
+     */
+    suspend fun uploadAndPublishMediaPost(
+        mediaUri: Uri,
+        isVideo: Boolean,
+        caption: String,
+        song: String,
+        topic: String? = null,
+        videoDurationSeconds: Int = 0
+    ): Result<Unit> {
+        val user = _uiState.value.currentUser ?: run {
+            requireAuth("Sign in or create an account before posting on Flex.")
+            return Result.failure(IllegalStateException("Please sign in to post."))
+        }
+        if (isVideo && videoDurationSeconds > 30) {
+            val msg = "Videos must be 30 seconds or shorter."
+            _uiState.update { it.copy(isUploadingPost = false, uploadPostError = msg) }
+            return Result.failure(IllegalStateException(msg))
+        }
+
+        val cleanCaption = caption.trim()
+        val cleanSong = song.trim().ifBlank { null }
+        val mediaType = if (isVideo) "video" else "image"
+
+        _uiState.update { it.copy(isUploadingPost = true, uploadPostError = null) }
+
+        if (!ServiceConfig.isSupabaseConfigured) {
+            val postId = "p_${UUID.randomUUID().toString().take(8)}"
+            val newPost = FlexPost(
+                id = postId,
+                authorId = user.id,
+                authorName = user.displayName,
+                authorHandle = user.handle,
+                authorAvatarRes = user.avatarRes,
+                authorAvatarUriString = user.avatarUriString,
+                authorInitials = user.avatarInitials,
+                authorColorIndex = user.avatarColorIndex,
+                authorVerified = user.isVerified,
+                content = cleanCaption,
+                timestampLabel = "now",
+                createdAtMillis = System.currentTimeMillis(),
+                topic = topic?.takeIf { it != "All" },
+                mediaUriString = if (isVideo) null else mediaUri.toString(),
+                videoUriString = if (isVideo) mediaUri.toString() else null,
+                videoDurationSeconds = if (isVideo) videoDurationSeconds.coerceIn(1, 30) else 0,
+                mediaType = mediaType,
+                song = cleanSong,
+                authorLikesVisibility = user.privacy.likesVisibility
+            )
+            _uiState.update { state ->
+                state.copy(
+                    posts = listOf(newPost) + state.posts,
+                    isUploadingPost = false,
+                    uploadPostError = null,
+                    snackbarMessage = if (isVideo) "Video posted!" else "Photo posted!"
+                )
+            }
+            persistAllToCache()
+            return Result.success(Unit)
+        }
+
+        val ensureProfile = remote.fetchOwnProfile().getOrNull()
+        if (ensureProfile == null) {
+            remote.upsertProfile(user)
+        }
+
+        val uploadResult: Result<String> = if (isVideo) {
+            val savedVideo = copyPickedVideoToInternal(mediaUri)
+            if (savedVideo == null) {
+                val msg = "Could not prepare video for upload (max 50 MB). Try a shorter or smaller clip."
+                _uiState.update { it.copy(isUploadingPost = false, uploadPostError = msg) }
+                return Result.failure(IllegalStateException(msg))
+            }
+            val videoFile = File(savedVideo.path)
+            val res = remote.uploadMediaFileToBucket("videos", videoFile, savedVideo.contentType)
+            withContext(Dispatchers.IO) { runCatching { videoFile.delete() } }
+            res
+        } else {
+            val savedImage = copyPickedImageToInternal(mediaUri, prefix = "post", maxDimension = 1440)
+            if (savedImage == null) {
+                val msg = "Could not prepare photo for upload. Try selecting another image."
+                _uiState.update { it.copy(isUploadingPost = false, uploadPostError = msg) }
+                return Result.failure(IllegalStateException(msg))
+            }
+            val bytes = withContext(Dispatchers.IO) { runCatching { File(savedImage.path).readBytes() }.getOrNull() }
+            if (bytes == null || bytes.isEmpty()) {
+                val msg = "Selected photo file could not be read."
+                _uiState.update { it.copy(isUploadingPost = false, uploadPostError = msg) }
+                return Result.failure(IllegalStateException(msg))
+            }
+            remote.uploadMediaToBucket("posts", bytes, savedImage.contentType)
+        }
+
+        val publicMediaUrl = uploadResult.getOrElse { err ->
+            val msg = err.message?.takeIf { it.isNotBlank() }
+                ?: if (isVideo) "Video upload failed. Please check your connection and try again."
+                else "Photo upload failed. Please check your connection and try again."
+            _uiState.update { it.copy(isUploadingPost = false, uploadPostError = msg, snackbarMessage = msg) }
+            return Result.failure(IllegalStateException(msg))
+        }
+
+        val insertResult = remote.insertPost(
+            content = cleanCaption,
+            topic = topic?.takeIf { it != "All" },
+            parentPostId = null,
+            mediaUrl = publicMediaUrl,
+            mediaType = mediaType,
+            song = cleanSong
+        )
+
+        return insertResult.fold(
+            onSuccess = {
+                _uiState.update {
+                    it.copy(
+                        isUploadingPost = false,
+                        uploadPostError = null,
+                        snackbarMessage = if (isVideo) "Video posted!" else "Photo posted!"
+                    )
+                }
+                syncFromRemote()
+                Result.success(Unit)
+            },
+            onFailure = { err ->
+                val msg = err.message?.takeIf { it.isNotBlank() }
+                    ?: "Uploaded media, but could not save your post. Please try again."
+                _uiState.update { it.copy(isUploadingPost = false, uploadPostError = msg, snackbarMessage = msg) }
+                Result.failure(IllegalStateException(msg))
+            }
+        )
     }
 
     fun publishMediaPost(
@@ -2396,114 +2634,75 @@ class FlexViewModel(application: Application) : AndroidViewModel(application) {
             showSnackbar("Add a description, photo, or 30-second video to post.")
             return false
         }
-        val postId = "p_${UUID.randomUUID().toString().take(8)}"
-        val now = System.currentTimeMillis()
         val firstPhoto = editedPhotos.firstOrNull()?.uriString
-        val newPost = FlexPost(
-            id = postId,
-            authorId = user.id,
-            authorName = user.displayName,
-            authorHandle = user.handle,
-            authorAvatarRes = user.avatarRes,
-            authorAvatarUriString = user.avatarUriString,
-            authorInitials = user.avatarInitials,
-            authorColorIndex = user.avatarColorIndex,
-            authorVerified = user.isVerified,
-            content = cleanDesc.ifBlank { if (videoUri != null) "Shared a new video" else "Shared photos" },
-            timestampLabel = "now",
-            createdAtMillis = now,
-            topic = topic?.takeIf { it != "All" },
-            mediaUriString = firstPhoto,
-            mediaUriStrings = editedPhotos.map { it.uriString },
-            editedPhotos = editedPhotos,
-            videoUriString = videoUri?.toString(),
-            videoDurationSeconds = if (videoUri != null) videoDurationSeconds.coerceIn(1, 30) else 0,
-            authorLikesVisibility = user.privacy.likesVisibility,
-            postPrivacy = settings.privacy,
-            allowCollaboration = settings.allowCollaboration,
-            collaboratorHandle = settings.collaboratorHandle.trim().removePrefix("@").ifBlank { null },
-            allowAds = settings.allowAds,
-            paidPartnership = settings.paidPartnershipDisclosure
-        )
-        _uiState.update { state ->
-            state.copy(
-                posts = listOf(newPost) + state.posts,
-                snackbarMessage = if (videoUri != null) "Video post published!" else "Media post published!"
+        if (!ServiceConfig.isSupabaseConfigured) {
+            val postId = "p_${UUID.randomUUID().toString().take(8)}"
+            val newPost = FlexPost(
+                id = postId,
+                authorId = user.id,
+                authorName = user.displayName,
+                authorHandle = user.handle,
+                authorAvatarRes = user.avatarRes,
+                authorAvatarUriString = user.avatarUriString,
+                authorInitials = user.avatarInitials,
+                authorColorIndex = user.avatarColorIndex,
+                authorVerified = user.isVerified,
+                content = cleanDesc,
+                timestampLabel = "now",
+                createdAtMillis = System.currentTimeMillis(),
+                topic = topic?.takeIf { it != "All" },
+                mediaUriString = firstPhoto,
+                mediaUriStrings = editedPhotos.map { it.uriString },
+                editedPhotos = editedPhotos,
+                videoUriString = videoUri?.toString(),
+                videoDurationSeconds = if (videoUri != null) videoDurationSeconds.coerceIn(1, 30) else 0,
+                mediaType = if (videoUri != null) "video" else if (firstPhoto != null) "image" else null,
+                authorLikesVisibility = user.privacy.likesVisibility,
+                postPrivacy = settings.privacy,
+                allowCollaboration = settings.allowCollaboration,
+                collaboratorHandle = settings.collaboratorHandle.trim().removePrefix("@").ifBlank { null },
+                allowAds = settings.allowAds,
+                paidPartnership = settings.paidPartnershipDisclosure
             )
-        }
-        persistAllToCache()
-
-        viewModelScope.launch {
-            if (!ServiceConfig.isSupabaseConfigured) return@launch
-            remote.upsertProfile(user)
-
-            var uploadedMediaUrl: String? = null
-            var uploadedVideoUrl: String? = null
-
-            if (videoUri != null) {
-                val savedVideo = copyPickedVideoToInternal(videoUri)
-                if (savedVideo == null) {
-                    showSnackbar("Could not prepare video for upload (max 50 MB). Try a shorter or smaller clip.")
-                    return@launch
-                }
-                val videoFile = File(savedVideo.path)
-                val uploadResult = remote.uploadMediaFileToBucket("videos", videoFile, savedVideo.contentType)
-                withContext(Dispatchers.IO) { runCatching { videoFile.delete() } }
-                uploadResult.fold(
-                    onSuccess = { url ->
-                        uploadedVideoUrl = url
-                        uploadedMediaUrl = url
-                    },
-                    onFailure = { err ->
-                        showSnackbar(
-                            FlexRemoteClient.sanitizeUserMessage(
-                                err.message,
-                                "Video upload failed. Please check your connection and try again."
-                            )
-                        )
-                        return@launch
-                    }
+            _uiState.update { state ->
+                state.copy(
+                    posts = listOf(newPost) + state.posts,
+                    snackbarMessage = if (videoUri != null) "Video post published!" else "Media post published!"
                 )
-            } else if (firstPhoto != null) {
-                val saved = copyPickedImageToInternal(Uri.parse(firstPhoto), prefix = "post", maxDimension = 1280)
-                if (saved != null) {
-                    val bytes = withContext(Dispatchers.IO) { runCatching { File(saved.path).readBytes() }.getOrNull() }
-                    if (bytes != null) {
-                        remote.uploadMediaToBucket("posts", bytes, saved.contentType).onSuccess { url ->
-                            uploadedMediaUrl = url
-                        }
-                    }
+            }
+            persistAllToCache()
+            return true
+        }
+
+        val targetUri = videoUri ?: firstPhoto?.let { Uri.parse(it) }
+        if (targetUri != null) {
+            viewModelScope.launch {
+                val res = uploadAndPublishMediaPost(
+                    mediaUri = targetUri,
+                    isVideo = videoUri != null,
+                    caption = cleanDesc,
+                    song = "",
+                    topic = topic,
+                    videoDurationSeconds = videoDurationSeconds
+                )
+                res.onFailure { err ->
+                    showSnackbar(err.message ?: "Upload failed. Please try again.")
                 }
             }
-
-            remote.insertPost(newPost.content, newPost.topic, null, uploadedMediaUrl).fold(
-                onSuccess = { createdId ->
-                    if (!createdId.isNullOrBlank()) {
-                        _uiState.update { state ->
-                            state.copy(
-                                posts = state.posts.map { p ->
-                                    if (p.id == postId) {
-                                        p.copy(
-                                            id = createdId,
-                                            mediaUriString = if (uploadedVideoUrl != null) null else (uploadedMediaUrl ?: p.mediaUriString),
-                                            videoUriString = uploadedVideoUrl ?: p.videoUriString
-                                        )
-                                    } else p
-                                }
-                            )
-                        }
-                        persistAllToCache()
+        } else {
+            viewModelScope.launch {
+                _uiState.update { it.copy(isUploadingPost = true, uploadPostError = null) }
+                remote.insertPost(cleanDesc, topic?.takeIf { it != "All" }, null).fold(
+                    onSuccess = {
+                        _uiState.update { it.copy(isUploadingPost = false, snackbarMessage = "Posted to Flex!") }
+                        syncFromRemote()
+                    },
+                    onFailure = { err ->
+                        val msg = FlexRemoteClient.sanitizeUserMessage(err.message, "Could not publish your post.")
+                        _uiState.update { it.copy(isUploadingPost = false, uploadPostError = msg, snackbarMessage = msg) }
                     }
-                },
-                onFailure = { err ->
-                    showSnackbar(
-                        FlexRemoteClient.sanitizeUserMessage(
-                            err.message,
-                            "Could not save your post to the server. Please try again."
-                        )
-                    )
-                }
-            )
+                )
+            }
         }
         return true
     }
@@ -2557,73 +2756,73 @@ class FlexViewModel(application: Application) : AndroidViewModel(application) {
         }
         val cleanCaption = caption.trim()
         if (cleanCaption.isEmpty() && mediaUri == null) return false
-        val newStory = StoryItem(
-            id = "st_${UUID.randomUUID().toString().take(8)}",
-            authorId = user.id,
-            authorName = user.displayName,
-            authorHandle = user.handle,
-            authorInitials = user.avatarInitials,
-            authorColorIndex = user.avatarColorIndex,
-            authorAvatarRes = user.avatarRes,
-            authorAvatarUriString = user.avatarUriString,
-            caption = cleanCaption.ifBlank { "New story" },
-            backgroundColorIndex = backgroundColorIndex,
-            mediaUriString = mediaUri?.toString(),
-            timestampLabel = "now",
-            createdAtMillis = System.currentTimeMillis()
-        )
-        val activity = FriendActivityItem(
-            id = "fa_${UUID.randomUUID().toString().take(8)}",
-            friendId = user.id,
-            friendName = user.displayName,
-            friendHandle = user.handle,
-            friendInitials = user.avatarInitials,
-            friendColorIndex = user.avatarColorIndex,
-            friendAvatarRes = user.avatarRes,
-            friendAvatarUriString = user.avatarUriString,
-            type = FriendActivityType.STORY,
-            previewText = newStory.caption,
-            timestampLabel = "now",
-            targetStoryId = newStory.id
-        )
-        _uiState.update { state ->
-            state.copy(
-                stories = listOf(newStory) + state.stories,
-                friendActivities = listOf(activity) + state.friendActivities,
-                snackbarMessage = "Story shared!"
-            )
-        }
-        persistAllToCache()
 
-        if (ServiceConfig.isSupabaseConfigured) {
-            viewModelScope.launch {
-                var uploadedStoryUrl: String? = null
-                if (mediaUri != null) {
-                    val saved = copyPickedImageToInternal(mediaUri, prefix = "story", maxDimension = 1280)
-                    if (saved != null) {
-                        val bytes = withContext(Dispatchers.IO) { runCatching { File(saved.path).readBytes() }.getOrNull() }
-                        if (bytes != null) {
-                            uploadedStoryUrl = remote.uploadMediaToBucket("stories", bytes, saved.contentType).getOrNull()
-                        }
-                    }
+        if (!ServiceConfig.isSupabaseConfigured) {
+            val newStory = StoryItem(
+                id = "st_${UUID.randomUUID().toString().take(8)}",
+                authorId = user.id,
+                authorName = user.displayName,
+                authorHandle = user.handle,
+                authorInitials = user.avatarInitials,
+                authorColorIndex = user.avatarColorIndex,
+                authorAvatarRes = user.avatarRes,
+                authorAvatarUriString = user.avatarUriString,
+                caption = cleanCaption,
+                backgroundColorIndex = backgroundColorIndex,
+                mediaUriString = mediaUri?.toString(),
+                timestampLabel = "now",
+                createdAtMillis = System.currentTimeMillis()
+            )
+            _uiState.update { state ->
+                state.copy(
+                    stories = listOf(newStory) + state.stories,
+                    snackbarMessage = "Story shared!"
+                )
+            }
+            persistAllToCache()
+            return true
+        }
+
+        viewModelScope.launch {
+            showSnackbar("Uploading story...")
+            var uploadedStoryUrl: String? = null
+            if (mediaUri != null) {
+                val saved = copyPickedImageToInternal(mediaUri, prefix = "story", maxDimension = 1280)
+                if (saved == null) {
+                    showSnackbar("Could not prepare story photo. Please try another image.")
+                    return@launch
                 }
-                val remoteStoryId = remote.insertStory(newStory.caption, uploadedStoryUrl, backgroundColorIndex).getOrNull()
-                if (uploadedStoryUrl != null || !remoteStoryId.isNullOrBlank()) {
-                    _uiState.update { state ->
-                        state.copy(
-                            stories = state.stories.map { st ->
-                                if (st.id == newStory.id) {
-                                    st.copy(
-                                        id = remoteStoryId ?: st.id,
-                                        mediaUriString = uploadedStoryUrl ?: st.mediaUriString
-                                    )
-                                } else st
-                            }
-                        )
-                    }
-                    persistAllToCache()
+                val bytes = withContext(Dispatchers.IO) { runCatching { File(saved.path).readBytes() }.getOrNull() }
+                if (bytes == null || bytes.isEmpty()) {
+                    showSnackbar("Could not read story photo. Please try again.")
+                    return@launch
+                }
+                val uploadRes = remote.uploadMediaToBucket("stories", bytes, saved.contentType)
+                if (uploadRes.isFailure) {
+                    showSnackbar(
+                        uploadRes.exceptionOrNull()?.message?.takeIf { it.isNotBlank() }
+                            ?: "Could not upload story photo. Please try again."
+                    )
+                    return@launch
+                }
+                uploadedStoryUrl = uploadRes.getOrNull()
+                if (uploadedStoryUrl.isNullOrBlank()) {
+                    showSnackbar("Could not upload story photo. Please try again.")
+                    return@launch
                 }
             }
+            remote.insertStory(cleanCaption, uploadedStoryUrl, backgroundColorIndex).fold(
+                onSuccess = {
+                    showSnackbar("Story shared!")
+                    syncFromRemote()
+                },
+                onFailure = { err ->
+                    showSnackbar(
+                        err.message?.takeIf { it.isNotBlank() }
+                            ?: "Could not save story. Please try again."
+                    )
+                }
+            )
         }
         return true
     }
@@ -2713,12 +2912,33 @@ class FlexViewModel(application: Application) : AndroidViewModel(application) {
         _uiState.update { it.copy(quoteTargetPost = null) }
     }
 
+    fun postLinkFor(post: FlexPost): String {
+        val safeId = Uri.encode(post.id)
+        return "com.aistudio.flexsocial.qxvktr://post/$safeId"
+    }
+
+    fun copyPostLink(post: FlexPost) {
+        val context = getApplication<Application>()
+        val link = postLinkFor(post)
+        val clipboard = context.getSystemService(android.content.ClipboardManager::class.java)
+        clipboard?.setPrimaryClip(android.content.ClipData.newPlainText("Flex post link", link))
+        showSnackbar("Post link copied")
+    }
+
     fun sharePost(post: FlexPost) {
         val context = getApplication<Application>()
-        val shareText = "${post.authorName} (@${post.authorHandle}) on Flex:\n\n${post.content}"
+        val link = postLinkFor(post)
+        val body = buildString {
+            append("${post.authorName} (@${post.authorHandle}) on Flex")
+            if (post.content.isNotBlank()) {
+                append(":\n\n${post.content}")
+            }
+            append("\n\n$link")
+        }
         val sendIntent = Intent(Intent.ACTION_SEND).apply {
             type = "text/plain"
-            putExtra(Intent.EXTRA_TEXT, shareText)
+            putExtra(Intent.EXTRA_SUBJECT, "Post by @${post.authorHandle} on Flex")
+            putExtra(Intent.EXTRA_TEXT, body)
         }
         val chooser = Intent.createChooser(sendIntent, "Share Flex post").apply {
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
@@ -2733,19 +2953,73 @@ class FlexViewModel(application: Application) : AndroidViewModel(application) {
     fun toggleFollow(targetUserId: String) {
         if (!requireAuth("Sign in to follow creators.")) return
         if (targetUserId == _uiState.value.currentUser?.id) return
-        val nowFollowing = targetUserId !in _uiState.value.followingUserIds
+        val wasFollowing = targetUserId in _uiState.value.followingUserIds
+        val nowFollowing = !wasFollowing
+        val delta = if (nowFollowing) 1 else -1
         _uiState.update { state ->
             val next = if (nowFollowing) state.followingUserIds + targetUserId else state.followingUserIds - targetUserId
             state.copy(
                 followingUserIds = next,
                 currentUser = state.currentUser?.copy(followingCount = next.size),
+                profiles = state.profiles.map { p ->
+                    when (p.id) {
+                        targetUserId -> p.copy(followersCount = (p.followersCount + delta).coerceAtLeast(0))
+                        state.currentUser?.id -> p.copy(followingCount = next.size)
+                        else -> p
+                    }
+                },
                 snackbarMessage = if (nowFollowing) "Following account" else "Unfollowed account"
             )
         }
         persistAllToCache()
-        viewModelScope.launch {
-            if (ServiceConfig.isSupabaseConfigured && isUuid(targetUserId)) {
-                remote.toggleFollow(targetUserId, nowFollowing)
+        if (ServiceConfig.isSupabaseConfigured && isUuid(targetUserId)) {
+            viewModelScope.launch {
+                remote.toggleFollow(targetUserId, nowFollowing).fold(
+                    onSuccess = {
+                        remote.fetchFollowEdges().onSuccess { edges ->
+                            _uiState.update { state ->
+                                val cu = state.currentUser
+                                state.copy(
+                                    followingUserIds = edges.myFollowingIds,
+                                    followerUserIds = edges.myFollowerIds,
+                                    currentUser = cu?.copy(
+                                        followersCount = edges.followersCountByUser[cu.id] ?: 0,
+                                        followingCount = edges.followingCountByUser[cu.id] ?: 0
+                                    ),
+                                    profiles = state.profiles.map { p ->
+                                        p.copy(
+                                            followersCount = edges.followersCountByUser[p.id] ?: 0,
+                                            followingCount = edges.followingCountByUser[p.id] ?: 0
+                                        )
+                                    }
+                                )
+                            }
+                            persistAllToCache()
+                        }
+                    },
+                    onFailure = { err ->
+                        val revertedDelta = -delta
+                        _uiState.update { state ->
+                            val reverted = if (wasFollowing) state.followingUserIds + targetUserId else state.followingUserIds - targetUserId
+                            state.copy(
+                                followingUserIds = reverted,
+                                currentUser = state.currentUser?.copy(followingCount = reverted.size),
+                                profiles = state.profiles.map { p ->
+                                    when (p.id) {
+                                        targetUserId -> p.copy(followersCount = (p.followersCount + revertedDelta).coerceAtLeast(0))
+                                        state.currentUser?.id -> p.copy(followingCount = reverted.size)
+                                        else -> p
+                                    }
+                                },
+                                snackbarMessage = FlexRemoteClient.sanitizeUserMessage(
+                                    err.message,
+                                    "Could not update follow status. Please try again."
+                                )
+                            )
+                        }
+                        persistAllToCache()
+                    }
+                )
             }
         }
     }

@@ -568,7 +568,7 @@ fun VideoComposerScreen(
                             value = collaboratorHandle,
                             onValueChange = { collaboratorHandle = it },
                             label = { Text("Tag collaborator (optional)") },
-                            placeholder = { Text("@mayalin") },
+                            placeholder = { Text("@username") },
                             singleLine = true,
                             shape = RoundedCornerShape(12.dp),
                             modifier = Modifier.fillMaxWidth()
