@@ -1,5 +1,6 @@
 package com.example.ui.components
 
+import androidx.compose.foundation.border
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -32,16 +33,19 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
 import com.example.R
+import com.example.ui.theme.AnybodyFontFamily
 import com.example.ui.theme.AvatarPalette
+import com.example.ui.theme.FlexLoginCobalt
+import com.example.ui.theme.FlexLoginCobaltGlow
+import com.example.ui.theme.FlexLoginLime
 import com.example.ui.theme.FlexThemeTokens
-import com.example.ui.theme.SpaceGroteskFamily
 
 /**
  * Single source of truth for the Flex version footer.
  * Per project versioning rule, increment by 00.96 on every pushed change (e.g., v. 00.00 -> v. 00.96).
  */
 object AppVersion {
-    const val CURRENT = "v. 06.72"
+    const val CURRENT = "v. 18.24"
 }
 
 @Composable
@@ -70,14 +74,11 @@ fun FlexWordmark(modifier: Modifier = Modifier) {
     ) {
         Box(
             modifier = Modifier
-                .size(28.dp)
+                .size(30.dp)
                 .clip(CircleShape)
                 .background(
                     Brush.linearGradient(
-                        colors = listOf(
-                            MaterialTheme.colorScheme.primary,
-                            MaterialTheme.colorScheme.primary.copy(alpha = 0.72f)
-                        )
+                        colors = listOf(FlexLoginCobalt, FlexLoginCobaltGlow)
                     )
                 ),
             contentAlignment = Alignment.Center
@@ -85,17 +86,17 @@ fun FlexWordmark(modifier: Modifier = Modifier) {
             Icon(
                 imageVector = Icons.Rounded.Bolt,
                 contentDescription = stringResource(R.string.cd_app_logo),
-                tint = MaterialTheme.colorScheme.onPrimary,
+                tint = FlexLoginLime,
                 modifier = Modifier.size(18.dp)
             )
         }
         Text(
             text = stringResource(R.string.app_name),
-            fontFamily = SpaceGroteskFamily,
-            fontWeight = FontWeight.Bold,
+            fontFamily = AnybodyFontFamily,
+            fontWeight = FontWeight.Black,
             fontSize = 22.sp,
             letterSpacing = (-0.7).sp,
-            color = MaterialTheme.colorScheme.onBackground
+            color = MaterialTheme.colorScheme.primary
         )
     }
 }
@@ -157,34 +158,21 @@ fun FlexAvatar(
     }
 
     if (hasActiveStory) {
-        val ringBrush = if (storyViewed) {
-            Brush.linearGradient(
-                listOf(
-                    FlexThemeTokens.colors.mutedText.copy(alpha = 0.45f),
-                    FlexThemeTokens.colors.mutedText.copy(alpha = 0.25f)
-                )
-            )
+        val ringColor = if (storyViewed) {
+            MaterialTheme.colorScheme.outlineVariant
         } else {
-            Brush.linearGradient(
-                listOf(
-                    Color(0xFF00B8D4),
-                    Color(0xFF7C4DFF),
-                    Color(0xFFFF4081)
-                )
-            )
+            MaterialTheme.colorScheme.primary
         }
+        val ringWidth = if (storyViewed) 2.dp else 2.5.dp
         Box(
             modifier = modifier
                 .size(size + 6.dp)
                 .clip(CircleShape)
-                .background(ringBrush)
-                .padding(2.5.dp)
-                .clip(CircleShape)
-                .background(MaterialTheme.colorScheme.background)
-                .padding(2.dp),
+                .border(width = ringWidth, color = ringColor, shape = CircleShape)
+                .padding(3.dp),
             contentAlignment = Alignment.Center
         ) {
-            avatarContent(size - 3.dp)
+            avatarContent(size - 2.dp)
         }
     } else {
         Box(modifier = modifier, contentAlignment = Alignment.Center) {

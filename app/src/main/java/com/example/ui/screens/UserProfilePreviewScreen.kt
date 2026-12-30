@@ -71,11 +71,11 @@ import com.example.ui.components.VerifiedBadge
 import com.example.ui.theme.FlexThemeTokens
 import kotlinx.coroutines.delay
 
-private val storyGradients = listOf(
-    listOf(Color(0xFF006064), Color(0xFF00B8D4)),
-    listOf(Color(0xFF311B92), Color(0xFF7C4DFF)),
-    listOf(Color(0xFF880E4F), Color(0xFFFF4081)),
-    listOf(Color(0xFF1B5E20), Color(0xFF26A69A))
+private val storyColors = listOf(
+    Color(0xFF2A1FD6),
+    Color(0xFF12103A),
+    Color(0xFF3E3880),
+    Color(0xFF1E3A5F)
 )
 
 @Composable
@@ -287,6 +287,15 @@ fun UserProfilePreviewScreen(
                             Text("Following hidden", style = MaterialTheme.typography.bodySmall, color = FlexThemeTokens.colors.mutedText)
                         }
                     }
+                    val totalLikes = userPosts.sumOf { state.likesCountFor(it) }
+                    val canSeeAuthorLikes = userPosts.firstOrNull()?.let { state.canSeeLikesCount(it) } ?: true
+                    if (canSeeAuthorLikes) {
+                        Text(
+                            text = "$totalLikes ${if (totalLikes == 1) "like" else "likes"}",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = FlexThemeTokens.colors.mutedText
+                        )
+                    }
                 }
 
                 if (profile.socialLinks.isNotEmpty()) {
@@ -343,7 +352,8 @@ fun UserProfilePreviewScreen(
                     onBlockUserClick = { onBlock(post) },
                     onReportClick = { onReport(post) },
                     onDeleteClick = { onDelete(post) },
-                    onPollVote = { idx -> onPollVote(post.id, idx) }
+                    onPollVote = { idx -> onPollVote(post.id, idx) },
+                    showVideoLikeOverlay = true
                 )
                 HairlineDivider()
             }
@@ -360,7 +370,7 @@ fun StoryViewerDialog(
     if (stories.isEmpty()) return
     var currentIndex by remember { mutableIntStateOf(0) }
     val current = stories[currentIndex.coerceIn(0, stories.lastIndex)]
-    val colors = storyGradients[current.backgroundColorIndex.coerceAtLeast(0) % storyGradients.size]
+    val bgColor = storyColors[current.backgroundColorIndex.coerceAtLeast(0) % storyColors.size]
 
     LaunchedEffect(current.id) {
         onMarkViewed(current.id)
@@ -379,7 +389,7 @@ fun StoryViewerDialog(
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .background(Brush.linearGradient(colors))
+                .background(bgColor)
         ) {
             if (!current.mediaUriString.isNullOrBlank()) {
                 AsyncImage(
@@ -526,12 +536,12 @@ fun AddStoryDialog(
                     Text(if (mediaUri != null) "Photo attached (change)" else "Attach photo (optional)")
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    storyGradients.forEachIndexed { idx, colors ->
+                    storyColors.forEachIndexed { idx, solidColor ->
                         Box(
                             modifier = Modifier
                                 .size(34.dp)
                                 .clip(CircleShape)
-                                .background(Brush.linearGradient(colors))
+                                .background(solidColor)
                                 .clickable { colorIndex = idx }
                         )
                     }

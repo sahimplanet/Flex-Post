@@ -92,11 +92,11 @@ private const val MAX_VIDEO_SECONDS = 30
 
 private val editorTextColors = listOf(
     Color.White,
-    Color(0xFF111827),
-    Color(0xFF00B8D4),
-    Color(0xFFFFD54F),
-    Color(0xFFFF5252),
-    Color(0xFF69F0AE)
+    Color(0xFF12103A),
+    Color(0xFF2A1FD6),
+    Color(0xFFD4FF3A),
+    Color(0xFFFF5DA2),
+    Color(0xFF6A5CFF)
 )
 
 private val editorFilters = listOf("Original", "Vivid", "Mono", "Warm", "Cool")

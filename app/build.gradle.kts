@@ -16,8 +16,8 @@ android {
     applicationId = "com.aistudio.flexsocial.qxvktr"
     minSdk = 24
     targetSdk = 37
-    versionCode = 4
-    versionName = "4.0"
+    versionCode = 8
+    versionName = "8.0"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }
@@ -123,6 +123,10 @@ dependencies {
   implementation(libs.logging.interceptor)
   implementation(libs.moshi.kotlin)
   implementation(libs.okhttp)
+  implementation(platform(libs.supabase.bom))
+  implementation(libs.supabase.auth.kt)
+  implementation(libs.ktor.client.android)
+  implementation(libs.kotlinx.serialization.json)
   // implementation(libs.play.services.location)
   implementation(libs.retrofit)
   testImplementation(libs.androidx.compose.ui.test.junit4)

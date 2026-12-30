@@ -70,6 +70,7 @@ import com.example.ui.theme.FlexThemeTokens
 
 private enum class ProfileTab(val label: String) {
     THREADS("Threads"),
+    VIDEOS("Videos"),
     REPLIES("Replies"),
     REPOSTS("Reposts"),
     SAVED("Saved")
@@ -113,61 +114,21 @@ fun ProfileScreen(
     }
 
     if (user == null) {
-        Column(
-            modifier = modifier
-                .fillMaxSize()
-                .padding(horizontal = 24.dp),
-            verticalArrangement = Arrangement.Center,
-            horizontalAlignment = Alignment.CenterHorizontally
-        ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.End
-            ) {
-                IconButton(onClick = onOpenSettings) {
-                    Icon(Icons.Outlined.Settings, contentDescription = stringResource(R.string.cd_settings))
-                }
-            }
-            Spacer(modifier = Modifier.weight(1f))
-            Icon(
-                imageVector = Icons.Outlined.Lock,
-                contentDescription = null,
-                tint = MaterialTheme.colorScheme.primary,
-                modifier = Modifier.size(52.dp)
-            )
-            Spacer(modifier = Modifier.height(14.dp))
-            Text(
-                text = "Sign in to build your Flex profile",
-                style = MaterialTheme.typography.headlineSmall,
-                color = MaterialTheme.colorScheme.onBackground
-            )
-            Spacer(modifier = Modifier.height(8.dp))
-            Text(
-                text = "Sign in with Google or email to publish threads, customize your photo and background, and manage your privacy settings.",
-                style = MaterialTheme.typography.bodyMedium,
-                color = FlexThemeTokens.colors.mutedText
-            )
-            Spacer(modifier = Modifier.height(22.dp))
-            Button(
-                onClick = onOpenAuth,
-                shape = RoundedCornerShape(50),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(48.dp)
-                    .testTag("profile_sign_in_button")
-            ) {
-                Icon(Icons.Rounded.Login, contentDescription = null, modifier = Modifier.size(18.dp))
-                Spacer(modifier = Modifier.width(8.dp))
-                Text("Sign in or create account")
-            }
-            Spacer(modifier = Modifier.weight(1f))
-        }
+        androidx.compose.runtime.LaunchedEffect(Unit) { onOpenAuth() }
+        Box(modifier = modifier.fillMaxSize())
         return
+    }
+
+    val totalLikes = remember(state.posts, user.id, state.likedPostIds) {
+        state.posts
+            .filter { it.authorId == user.id }
+            .sumOf { state.likesCountFor(it) }
     }
 
     val tabPosts = remember(state.posts, selectedTab, user.id, state.repostedPostIds, state.bookmarkedPostIds) {
         when (selectedTab) {
             ProfileTab.THREADS -> state.posts.filter { it.authorId == user.id && it.parentPostId == null }
+            ProfileTab.VIDEOS -> state.posts.filter { it.authorId == user.id && !it.videoUriString.isNullOrBlank() }
             ProfileTab.REPLIES -> state.posts.filter { it.authorId == user.id && it.parentPostId != null }
             ProfileTab.REPOSTS -> state.posts.filter { it.id in state.repostedPostIds }
             ProfileTab.SAVED -> state.posts.filter { it.id in state.bookmarkedPostIds }
@@ -404,14 +365,22 @@ fun ProfileScreen(
                         Spacer(modifier = Modifier.height(10.dp))
                         Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
                             Text(
-                                text = "${user.followersCount} followers (${user.privacy.followersVisibility.shortLabel})",
+                                text = "${user.followersCount} followers",
                                 style = MaterialTheme.typography.labelMedium,
-                                color = FlexThemeTokens.colors.mutedText
+                                color = FlexThemeTokens.colors.mutedText,
+                                modifier = Modifier.testTag("profile_followers_count")
                             )
                             Text(
-                                text = "${state.followingUserIds.size} following (${user.privacy.followingVisibility.shortLabel})",
+                                text = "${state.followingUserIds.size} following",
                                 style = MaterialTheme.typography.labelMedium,
-                                color = FlexThemeTokens.colors.mutedText
+                                color = FlexThemeTokens.colors.mutedText,
+                                modifier = Modifier.testTag("profile_following_count")
+                            )
+                            Text(
+                                text = "$totalLikes ${if (totalLikes == 1) "like" else "likes"}",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = FlexThemeTokens.colors.mutedText,
+                                modifier = Modifier.testTag("profile_total_likes_count")
                             )
                         }
                         if (user.socialLinks.isNotEmpty()) {
@@ -457,6 +426,7 @@ fun ProfileScreen(
                     Text(
                         text = when (selectedTab) {
                             ProfileTab.THREADS -> "You haven't posted any threads yet. Tap the + button to start!"
+                            ProfileTab.VIDEOS -> "Videos you post will appear here with their like counts."
                             ProfileTab.REPLIES -> "Replies you write will appear here."
                             ProfileTab.REPOSTS -> "Threads you repost will appear here."
                             ProfileTab.SAVED -> "Posts you bookmark will be saved here."
@@ -489,7 +459,8 @@ fun ProfileScreen(
                     onBlockUserClick = { onBlock(post) },
                     onReportClick = { onReport(post) },
                     onDeleteClick = { onDelete(post) },
-                    onPollVote = { idx -> onPollVote(post.id, idx) }
+                    onPollVote = { idx -> onPollVote(post.id, idx) },
+                    showVideoLikeOverlay = true
                 )
                 HairlineDivider()
             }

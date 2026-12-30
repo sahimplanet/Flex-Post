@@ -39,11 +39,16 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import kotlinx.coroutines.delay
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Brush
@@ -58,6 +63,7 @@ import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
 import com.example.R
 import com.example.data.model.EditProfileField
+import com.example.data.model.generateUsernameSuggestions
 import com.example.data.model.MAX_BIO_WORDS
 import com.example.data.model.SocialPlatform
 import com.example.data.model.UserProfile
@@ -497,12 +503,15 @@ private fun ProfileFieldRow(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun EditProfileFieldScreen(
     field: EditProfileField,
     user: UserProfile,
     onBack: () -> Unit,
     onSave: (String) -> String?,
+    takenHandles: Set<String> = emptySet(),
+    onCheckHandleSuggestions: (suspend (String) -> List<String>)? = null,
     modifier: Modifier = Modifier
 ) {
     val initialValue = remember(field, user) {
@@ -516,6 +525,34 @@ fun EditProfileFieldScreen(
     }
     var value by remember(field, initialValue) { mutableStateOf(initialValue) }
     var errorMessage by remember { mutableStateOf<String?>(null) }
+    var usernameSuggestions by remember { mutableStateOf<List<String>>(emptyList()) }
+
+    val normalizedOwnHandle = user.handle.trim().removePrefix("@").lowercase()
+    val normalizedCurrent = value.trim().removePrefix("@").lowercase()
+    val isLocallyTaken = field == EditProfileField.USERNAME &&
+        normalizedCurrent.length >= 3 &&
+        normalizedCurrent != normalizedOwnHandle &&
+        normalizedCurrent in takenHandles
+
+    LaunchedEffect(field, normalizedCurrent, isLocallyTaken) {
+        if (field != EditProfileField.USERNAME || normalizedCurrent.length < 3 || normalizedCurrent == normalizedOwnHandle) {
+            usernameSuggestions = emptyList()
+            return@LaunchedEffect
+        }
+        if (isLocallyTaken) {
+            usernameSuggestions = generateUsernameSuggestions(normalizedCurrent, takenHandles)
+        } else {
+            usernameSuggestions = emptyList()
+        }
+        if (onCheckHandleSuggestions != null) {
+            delay(350L)
+            val remoteSuggestions = onCheckHandleSuggestions(normalizedCurrent)
+            if (remoteSuggestions.isNotEmpty()) {
+                usernameSuggestions = remoteSuggestions
+                errorMessage = "@$normalizedCurrent is already taken. Try one of these:"
+            }
+        }
+    }
 
     val wordCount = if (field == EditProfileField.BIO) countWords(value) else 0
     val isOverBioLimit = field == EditProfileField.BIO && wordCount > MAX_BIO_WORDS
@@ -642,8 +679,57 @@ fun EditProfileFieldScreen(
                 Text(
                     text = errorMessage.orEmpty(),
                     style = MaterialTheme.typography.bodySmall,
-                    color = FlexThemeTokens.colors.dangerCrimson
+                    color = FlexThemeTokens.colors.dangerCrimson,
+                    modifier = Modifier.testTag("edit_field_error")
                 )
+            }
+
+            if (field == EditProfileField.USERNAME && usernameSuggestions.isNotEmpty()) {
+                Column(
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(
+                        text = if (isLocallyTaken && errorMessage.isNullOrBlank()) {
+                            "@$normalizedCurrent is already taken. Try one of these:"
+                        } else {
+                            "Available suggestions:"
+                        },
+                        style = MaterialTheme.typography.labelMedium,
+                        color = FlexThemeTokens.colors.mutedText
+                    )
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        usernameSuggestions.forEach { suggestion ->
+                            Surface(
+                                onClick = {
+                                    value = suggestion
+                                    errorMessage = null
+                                    usernameSuggestions = emptyList()
+                                },
+                                shape = RoundedCornerShape(50),
+                                color = MaterialTheme.colorScheme.primaryContainer,
+                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)),
+                                modifier = Modifier
+                                    .heightIn(min = 48.dp)
+                                    .testTag("username_suggestion_$suggestion")
+                            ) {
+                                Box(
+                                    contentAlignment = Alignment.Center,
+                                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)
+                                ) {
+                                    Text(
+                                        text = "@$suggestion",
+                                        style = MaterialTheme.typography.labelLarge,
+                                        color = MaterialTheme.colorScheme.onPrimaryContainer
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
             }
         }
     }

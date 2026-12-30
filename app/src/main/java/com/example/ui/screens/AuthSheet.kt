@@ -30,6 +30,8 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -132,12 +134,22 @@ fun AuthSheet(
     onClearFeedback: () -> Unit,
     onSignInEmail: (String, String) -> Unit,
     onSignUpEmail: (String, String, String, String) -> Unit,
-    onSendPhoneOtp: (String) -> Unit,
+    onVerifyEmailOtp: (String) -> Unit,
+    onResendEmailOtp: () -> Unit,
+    onResetEmailVerification: () -> Unit,
+    onOpenForgotPassword: () -> Unit,
+    onSendPasswordReset: (String) -> Unit,
+    onVerifyRecoveryCode: (String, String) -> Unit,
+    onUpdatePassword: (String, String) -> Unit,
+    onResetPasswordFlow: () -> Unit,
+    onSendPhoneOtp: (String, Boolean) -> Unit,
     onVerifyPhoneOtp: (String) -> Unit,
     onResetPhoneOtp: () -> Unit,
     onGoogleSignIn: (idToken: String?, fallbackName: String, fallbackEmail: String) -> Unit,
     onGoogleOAuthFallback: () -> Unit,
-    onAuthError: (String) -> Unit
+    onAuthError: (String) -> Unit,
+    onCheckSignupUsername: (String) -> Unit = {},
+    onClearUsernameSuggestions: () -> Unit = {}
 ) {
     Dialog(
         onDismissRequest = onDismiss,
@@ -167,29 +179,51 @@ fun AuthSheet(
             onClearFeedback = onClearFeedback,
             onSignInEmail = onSignInEmail,
             onSignUpEmail = onSignUpEmail,
+            onVerifyEmailOtp = onVerifyEmailOtp,
+            onResendEmailOtp = onResendEmailOtp,
+            onResetEmailVerification = onResetEmailVerification,
+            onOpenForgotPassword = onOpenForgotPassword,
+            onSendPasswordReset = onSendPasswordReset,
+            onVerifyRecoveryCode = onVerifyRecoveryCode,
+            onUpdatePassword = onUpdatePassword,
+            onResetPasswordFlow = onResetPasswordFlow,
             onSendPhoneOtp = onSendPhoneOtp,
             onVerifyPhoneOtp = onVerifyPhoneOtp,
             onResetPhoneOtp = onResetPhoneOtp,
             onGoogleSignIn = onGoogleSignIn,
             onGoogleOAuthFallback = onGoogleOAuthFallback,
-            onAuthError = onAuthError
+            onAuthError = onAuthError,
+            onCheckSignupUsername = onCheckSignupUsername,
+            onClearUsernameSuggestions = onClearUsernameSuggestions
         )
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun FlexLoginContent(
+internal fun FlexLoginContent(
     authPrompt: AuthPromptState,
     onDismiss: () -> Unit,
     onClearFeedback: () -> Unit,
     onSignInEmail: (String, String) -> Unit,
     onSignUpEmail: (String, String, String, String) -> Unit,
-    onSendPhoneOtp: (String) -> Unit,
+    onVerifyEmailOtp: (String) -> Unit,
+    onResendEmailOtp: () -> Unit,
+    onResetEmailVerification: () -> Unit,
+    onOpenForgotPassword: () -> Unit,
+    onSendPasswordReset: (String) -> Unit,
+    onVerifyRecoveryCode: (String, String) -> Unit,
+    onUpdatePassword: (String, String) -> Unit,
+    onResetPasswordFlow: () -> Unit,
+    onSendPhoneOtp: (String, Boolean) -> Unit,
     onVerifyPhoneOtp: (String) -> Unit,
     onResetPhoneOtp: () -> Unit,
     onGoogleSignIn: (idToken: String?, fallbackName: String, fallbackEmail: String) -> Unit,
     onGoogleOAuthFallback: () -> Unit,
-    onAuthError: (String) -> Unit
+    onAuthError: (String) -> Unit,
+    onCheckSignupUsername: (String) -> Unit = {},
+    onClearUsernameSuggestions: () -> Unit = {},
+    showBackButton: Boolean = true
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -203,20 +237,64 @@ private fun FlexLoginContent(
 
     var displayName by remember { mutableStateOf("") }
     var handle by remember { mutableStateOf("") }
-    var email by remember { mutableStateOf("") }
+    var email by remember(authPrompt.lastAccount?.email) {
+        mutableStateOf(
+            if (isSignUpMode) "" else authPrompt.lastAccount?.email.orEmpty()
+        )
+    }
     var password by remember { mutableStateOf("") }
     var showPassword by remember { mutableStateOf(false) }
 
     var phone by remember { mutableStateOf(authPrompt.pendingOtpPhone.orEmpty()) }
     var otpCode by remember { mutableStateOf("") }
+    var emailOtpCode by remember(authPrompt.pendingVerificationEmail) { mutableStateOf("") }
+    var resetEmail by remember(authPrompt.pendingResetEmail) {
+        mutableStateOf(authPrompt.pendingResetEmail ?: email)
+    }
+    var recoveryCode by remember(authPrompt.pendingResetEmail) { mutableStateOf("") }
+    var newPassword by remember(authPrompt.isResetPasswordMode) { mutableStateOf("") }
+    var confirmPassword by remember(authPrompt.isResetPasswordMode) { mutableStateOf("") }
+    var isPhoneSignUpAttempt by remember { mutableStateOf(false) }
 
-    BackHandler {
-        if (isPhoneMode && authPrompt.otpSent) {
-            onResetPhoneOtp()
-            otpCode = ""
+    LaunchedEffect(handle, isSignUpMode, isPhoneMode) {
+        if (isSignUpMode && !isPhoneMode && handle.trim().removePrefix("@").length >= 3) {
+            kotlinx.coroutines.delay(400L)
+            onCheckSignupUsername(handle)
         } else {
-            onDismiss()
+            onClearUsernameSuggestions()
         }
+    }
+
+    val inSubStep = authPrompt.isResetPasswordMode ||
+        authPrompt.isForgotPasswordMode ||
+        authPrompt.emailOtpSent ||
+        (isPhoneMode && authPrompt.otpSent)
+
+    val handleBackStep: () -> Unit = {
+        when {
+            authPrompt.isResetPasswordMode -> {
+                onResetPasswordFlow()
+                newPassword = ""
+                confirmPassword = ""
+            }
+            authPrompt.isForgotPasswordMode -> {
+                onResetPasswordFlow()
+                recoveryCode = ""
+            }
+            authPrompt.emailOtpSent -> {
+                onResetEmailVerification()
+                emailOtpCode = ""
+            }
+            isPhoneMode && authPrompt.otpSent -> {
+                onResetPhoneOtp()
+                otpCode = ""
+            }
+            showBackButton -> onDismiss()
+        }
+    }
+
+    if (showBackButton || inSubStep) {
+        BackHandler(onBack = handleBackStep)
     }
 
     // Card entrance spring animation matching HTML pop (.7s bouncy rise)
@@ -252,21 +330,23 @@ private fun FlexLoginContent(
                     .heightIn(min = 210.dp)
                     .statusBarsPadding()
             ) {
-                // Top-left back button (48.dp accessible target)
-                IconButton(
-                    onClick = onDismiss,
-                    modifier = Modifier
-                        .align(Alignment.TopStart)
-                        .padding(start = 12.dp, top = 8.dp)
-                        .size(48.dp)
-                        .background(Color.White.copy(alpha = 0.14f), CircleShape)
-                        .testTag("auth_back_button")
-                ) {
-                    Icon(
-                        imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
-                        contentDescription = stringResource(R.string.cd_back),
-                        tint = FlexLoginHeroWhite
-                    )
+                // Top-left back button (shown when dismissible or navigating back from a sub-flow)
+                if (showBackButton || inSubStep) {
+                    IconButton(
+                        onClick = handleBackStep,
+                        modifier = Modifier
+                            .align(Alignment.TopStart)
+                            .padding(start = 12.dp, top = 8.dp)
+                            .size(48.dp)
+                            .background(Color.White.copy(alpha = 0.14f), CircleShape)
+                            .testTag("auth_back_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
+                            contentDescription = stringResource(R.string.cd_back),
+                            tint = FlexLoginHeroWhite
+                        )
+                    }
                 }
 
                 // Centered Hero Typography + Bobbing Pink Speech Bubble
@@ -295,7 +375,14 @@ private fun FlexLoginContent(
 
                     Spacer(modifier = Modifier.height(14.dp))
 
-                    FloatingPromoBubble(text = "New beat drops tonight. Who\u2019s up?")
+                    val bubbleCopy = when {
+                        authPrompt.isResetPasswordMode -> "Pick a fresh, strong password."
+                        authPrompt.isForgotPasswordMode && authPrompt.forgotPasswordEmailSent -> "Reset sent! Check your inbox."
+                        authPrompt.isForgotPasswordMode -> "Happens to everyone. Got you."
+                        authPrompt.emailOtpSent -> "One quick tap in your inbox!"
+                        else -> "New beat drops tonight. Who\u2019s up?"
+                    }
+                    FloatingPromoBubble(text = bubbleCopy)
                 }
             }
 
@@ -337,10 +424,13 @@ private fun FlexLoginContent(
                         verticalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
                         Text(
-                            text = if (isSignUpMode && !isPhoneMode) {
-                                "Create your Flex account"
-                            } else {
-                                "Log in to Flex"
+                            text = when {
+                                authPrompt.isResetPasswordMode -> "Set a new password"
+                                authPrompt.isForgotPasswordMode && authPrompt.forgotPasswordEmailSent -> "Check your email"
+                                authPrompt.isForgotPasswordMode -> "Reset password"
+                                authPrompt.emailOtpSent -> "Verify your email"
+                                isSignUpMode && !isPhoneMode -> "Create your Flex account"
+                                else -> "Log in to Flex"
                             },
                             style = TextStyle(
                                 fontFamily = AnybodyFontFamily,
@@ -351,6 +441,52 @@ private fun FlexLoginContent(
                             ),
                             modifier = Modifier.testTag("auth_heading")
                         )
+
+                        if (authPrompt.isResetPasswordMode) {
+                            ResetPasswordPane(
+                                authPrompt = authPrompt,
+                                newPassword = newPassword,
+                                confirmPassword = confirmPassword,
+                                onNewPasswordChange = { newPassword = it },
+                                onConfirmPasswordChange = { confirmPassword = it },
+                                onUpdatePassword = { onUpdatePassword(newPassword, confirmPassword) },
+                                onBackToLogin = {
+                                    onResetPasswordFlow()
+                                    newPassword = ""
+                                    confirmPassword = ""
+                                }
+                            )
+                        } else if (authPrompt.isForgotPasswordMode) {
+                            ForgotPasswordPane(
+                                authPrompt = authPrompt,
+                                email = resetEmail,
+                                recoveryCode = recoveryCode,
+                                onEmailChange = { resetEmail = it },
+                                onRecoveryCodeChange = { recoveryCode = it },
+                                onSendResetLink = { onSendPasswordReset(resetEmail) },
+                                onVerifyRecoveryCode = { onVerifyRecoveryCode(resetEmail, recoveryCode) },
+                                onBackToLogin = {
+                                    onResetPasswordFlow()
+                                    recoveryCode = ""
+                                },
+                                onChangeEmail = {
+                                    onOpenForgotPassword()
+                                    recoveryCode = ""
+                                }
+                            )
+                        } else if (authPrompt.emailOtpSent) {
+                            EmailVerificationPane(
+                                authPrompt = authPrompt,
+                                code = emailOtpCode,
+                                onCodeChange = { emailOtpCode = it },
+                                onVerifyClick = { onVerifyEmailOtp(emailOtpCode) },
+                                onResendClick = onResendEmailOtp,
+                                onChangeEmailClick = {
+                                    onResetEmailVerification()
+                                    emailOtpCode = ""
+                                }
+                            )
+                        } else {
 
                         // Email / Phone sliding panes
                         AnimatedContent(
@@ -387,11 +523,122 @@ private fun FlexLoginContent(
                                             FlexFieldLabel("Username handle")
                                             FlexLoginField(
                                                 value = handle,
-                                                onValueChange = { handle = it },
+                                                onValueChange = { next ->
+                                                    handle = next.removePrefix("@").lowercase().replace(Regex("[^a-z0-9_]"), "")
+                                                    if (authPrompt.usernameSuggestions.isNotEmpty()) {
+                                                        onClearUsernameSuggestions()
+                                                    }
+                                                },
                                                 placeholder = "alexflex",
                                                 prefixText = "@",
                                                 testTag = "auth_signup_handle_input"
                                             )
+                                            if (authPrompt.usernameSuggestions.isNotEmpty()) {
+                                                Text(
+                                                    text = "That username is taken. Try one of these:",
+                                                    style = TextStyle(
+                                                        fontFamily = AnybodyFontFamily,
+                                                        fontWeight = FontWeight.SemiBold,
+                                                        fontSize = 12.sp,
+                                                        color = FlexThemeTokens.colors.dangerCrimson
+                                                    ),
+                                                    modifier = Modifier.padding(top = 2.dp)
+                                                )
+                                                FlowRow(
+                                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                                                    modifier = Modifier.padding(top = 2.dp)
+                                                ) {
+                                                    authPrompt.usernameSuggestions.forEach { suggestion ->
+                                                        Surface(
+                                                            onClick = {
+                                                                handle = suggestion
+                                                                onClearUsernameSuggestions()
+                                                                onClearFeedback()
+                                                            },
+                                                            shape = RoundedCornerShape(50),
+                                                            color = FlexLoginCobalt.copy(alpha = 0.1f),
+                                                            border = BorderStroke(1.dp, FlexLoginCobalt.copy(alpha = 0.4f)),
+                                                            modifier = Modifier
+                                                                .heightIn(min = 48.dp)
+                                                                .testTag("signup_handle_suggestion_$suggestion")
+                                                        ) {
+                                                            Box(
+                                                                contentAlignment = Alignment.Center,
+                                                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
+                                                            ) {
+                                                                Text(
+                                                                    text = "@$suggestion",
+                                                                    style = TextStyle(
+                                                                        fontFamily = AnybodyFontFamily,
+                                                                        fontWeight = FontWeight.Bold,
+                                                                        fontSize = 12.sp,
+                                                                        color = FlexLoginCobalt
+                                                                    )
+                                                                )
+                                                            }
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+
+                                    val lastAccount = authPrompt.lastAccount
+                                    AnimatedVisibility(visible = !isSignUpMode && lastAccount != null) {
+                                        if (lastAccount != null) {
+                                            Surface(
+                                                shape = RoundedCornerShape(14.dp),
+                                                color = FlexLoginCobalt.copy(alpha = 0.08f),
+                                                border = BorderStroke(1.dp, FlexLoginCobalt.copy(alpha = 0.2f)),
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .padding(bottom = 4.dp)
+                                                    .clickable { email = lastAccount.email }
+                                                    .testTag("auth_last_account_card")
+                                            ) {
+                                                Row(
+                                                    modifier = Modifier
+                                                        .fillMaxWidth()
+                                                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                    horizontalArrangement = Arrangement.SpaceBetween
+                                                ) {
+                                                    Column(modifier = Modifier.weight(1f)) {
+                                                        Text(
+                                                            text = "Welcome back, ${lastAccount.displayName}",
+                                                            style = TextStyle(
+                                                                fontFamily = AnybodyFontFamily,
+                                                                fontWeight = FontWeight.Bold,
+                                                                fontSize = 14.sp,
+                                                                color = FlexLoginInk
+                                                            ),
+                                                            maxLines = 1
+                                                        )
+                                                        Text(
+                                                            text = lastAccount.email,
+                                                            style = TextStyle(
+                                                                fontFamily = AnybodyFontFamily,
+                                                                fontWeight = FontWeight.Normal,
+                                                                fontSize = 12.sp,
+                                                                color = FlexLoginMuted
+                                                            ),
+                                                            maxLines = 1
+                                                        )
+                                                    }
+                                                    if (email != lastAccount.email) {
+                                                        Text(
+                                                            text = "Use",
+                                                            style = TextStyle(
+                                                                fontFamily = AnybodyFontFamily,
+                                                                fontWeight = FontWeight.ExtraBold,
+                                                                fontSize = 13.sp,
+                                                                color = FlexLoginCobalt
+                                                            )
+                                                        )
+                                                    }
+                                                }
+                                            }
                                         }
                                     }
 
@@ -415,11 +662,37 @@ private fun FlexLoginContent(
                                         testTag = "auth_password_input"
                                     )
 
-                                    Box(modifier = Modifier.fillMaxWidth()) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        if (!isSignUpMode) {
+                                            TextButton(
+                                                onClick = {
+                                                    resetEmail = email
+                                                    onOpenForgotPassword()
+                                                },
+                                                modifier = Modifier
+                                                    .heightIn(min = 48.dp)
+                                                    .testTag("auth_forgot_password_button")
+                                            ) {
+                                                Text(
+                                                    text = "Forgot password?",
+                                                    style = TextStyle(
+                                                        fontFamily = AnybodyFontFamily,
+                                                        fontWeight = FontWeight.SemiBold,
+                                                        fontSize = 14.sp,
+                                                        color = FlexLoginMuted
+                                                    )
+                                                )
+                                            }
+                                        } else {
+                                            Spacer(modifier = Modifier.width(1.dp))
+                                        }
                                         TextButton(
                                             onClick = { showPassword = !showPassword },
                                             modifier = Modifier
-                                                .align(Alignment.CenterEnd)
                                                 .heightIn(min = 48.dp)
                                                 .testTag("auth_toggle_password")
                                         ) {
@@ -494,7 +767,7 @@ private fun FlexLoginContent(
                                                 }
                                                 TextButton(
                                                     onClick = {
-                                                        onSendPhoneOtp(authPrompt.pendingOtpPhone ?: phone)
+                                                        onSendPhoneOtp(authPrompt.pendingOtpPhone ?: phone, isPhoneSignUpAttempt)
                                                     },
                                                     enabled = !authPrompt.isLoading,
                                                     modifier = Modifier
@@ -531,7 +804,7 @@ private fun FlexLoginContent(
                             onClick = {
                                 when {
                                     isPhoneMode && authPrompt.otpSent -> onVerifyPhoneOtp(otpCode)
-                                    isPhoneMode -> onSendPhoneOtp(phone)
+                                    isPhoneMode -> onSendPhoneOtp(phone, isPhoneSignUpAttempt)
                                     isSignUpMode -> onSignUpEmail(displayName, handle, email, password)
                                     else -> onSignInEmail(email, password)
                                 }
@@ -539,39 +812,102 @@ private fun FlexLoginContent(
                             testTag = if (isPhoneMode) "auth_phone_submit" else "auth_email_submit"
                         )
 
-                        // Reserved status/error message area
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .heightIn(min = 20.dp),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            when {
-                                !authPrompt.errorMessage.isNullOrBlank() -> {
+                        // Existing account prompt card -> direct jump to Log in with pre-filled email/phone
+                        if (authPrompt.promptLoginForExistingAccount) {
+                            Surface(
+                                shape = RoundedCornerShape(14.dp),
+                                color = FlexLoginCobalt.copy(alpha = 0.08f),
+                                border = BorderStroke(1.5.dp, FlexLoginCobalt.copy(alpha = 0.4f)),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("auth_existing_account_prompt")
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 14.dp, vertical = 10.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
                                     Text(
-                                        text = authPrompt.errorMessage,
+                                        text = authPrompt.errorMessage
+                                            ?: "This account is already registered. Please log in instead.",
                                         style = TextStyle(
                                             fontFamily = AnybodyFontFamily,
                                             fontWeight = FontWeight.Medium,
                                             fontSize = 13.sp,
-                                            color = FlexThemeTokens.colors.dangerCrimson
+                                            color = FlexLoginInk
                                         ),
-                                        textAlign = TextAlign.Center,
-                                        modifier = Modifier.testTag("auth_error_text")
+                                        modifier = Modifier.weight(1f)
                                     )
+                                    Spacer(modifier = Modifier.width(8.dp))
+                                    TextButton(
+                                        onClick = {
+                                            val identifier = authPrompt.existingAccountIdentifier.orEmpty()
+                                            if (authPrompt.isExistingAccountPhone) {
+                                                isPhoneMode = true
+                                                isSignUpMode = false
+                                                isPhoneSignUpAttempt = false
+                                                if (identifier.isNotBlank()) phone = identifier
+                                            } else {
+                                                isPhoneMode = false
+                                                isSignUpMode = false
+                                                isPhoneSignUpAttempt = false
+                                                if (identifier.isNotBlank()) email = identifier
+                                            }
+                                            onClearFeedback()
+                                        },
+                                        modifier = Modifier
+                                            .heightIn(min = 48.dp)
+                                            .testTag("auth_prompt_login_button")
+                                    ) {
+                                        Text(
+                                            text = "Log in",
+                                            style = TextStyle(
+                                                fontFamily = AnybodyFontFamily,
+                                                fontWeight = FontWeight.ExtraBold,
+                                                fontSize = 14.sp,
+                                                color = FlexLoginCobalt
+                                            )
+                                        )
+                                    }
                                 }
-                                !authPrompt.statusMessage.isNullOrBlank() -> {
-                                    Text(
-                                        text = authPrompt.statusMessage,
-                                        style = TextStyle(
-                                            fontFamily = AnybodyFontFamily,
-                                            fontWeight = FontWeight.Medium,
-                                            fontSize = 13.sp,
-                                            color = FlexLoginCobalt
-                                        ),
-                                        textAlign = TextAlign.Center,
-                                        modifier = Modifier.testTag("auth_status_text")
-                                    )
+                            }
+                        } else {
+                            // Reserved status/error message area
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(min = 20.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                when {
+                                    !authPrompt.errorMessage.isNullOrBlank() -> {
+                                        Text(
+                                            text = authPrompt.errorMessage,
+                                            style = TextStyle(
+                                                fontFamily = AnybodyFontFamily,
+                                                fontWeight = FontWeight.Medium,
+                                                fontSize = 13.sp,
+                                                color = FlexThemeTokens.colors.dangerCrimson
+                                            ),
+                                            textAlign = TextAlign.Center,
+                                            modifier = Modifier.testTag("auth_error_text")
+                                        )
+                                    }
+                                    !authPrompt.statusMessage.isNullOrBlank() -> {
+                                        Text(
+                                            text = authPrompt.statusMessage,
+                                            style = TextStyle(
+                                                fontFamily = AnybodyFontFamily,
+                                                fontWeight = FontWeight.Medium,
+                                                fontSize = 13.sp,
+                                                color = FlexLoginCobalt
+                                            ),
+                                            textAlign = TextAlign.Center,
+                                            modifier = Modifier.testTag("auth_status_text")
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -671,7 +1007,9 @@ private fun FlexLoginContent(
                                     interactionSource = remember { MutableInteractionSource() },
                                     indication = ripple(color = FlexLoginInk.copy(alpha = 0.2f))
                                 ) {
-                                    isPhoneMode = !isPhoneMode
+                                    val enteringPhone = !isPhoneMode
+                                    isPhoneSignUpAttempt = enteringPhone && isSignUpMode
+                                    isPhoneMode = enteringPhone
                                     if (!isPhoneMode) {
                                         onResetPhoneOtp()
                                         otpCode = ""
@@ -747,6 +1085,7 @@ private fun FlexLoginContent(
                                     )
                                 )
                             }
+                        }
                         }
                     }
                 }
@@ -849,7 +1188,7 @@ private fun FloatingPromoBubble(text: String) {
 }
 
 @Composable
-private fun FlexFieldLabel(text: String) {
+internal fun FlexFieldLabel(text: String) {
     Text(
         text = text,
         style = TextStyle(
@@ -862,7 +1201,7 @@ private fun FlexFieldLabel(text: String) {
 }
 
 @Composable
-private fun FlexLoginField(
+internal fun FlexLoginField(
     value: String,
     onValueChange: (String) -> Unit,
     placeholder: String,
@@ -962,11 +1301,12 @@ private fun FlexLoginField(
 }
 
 @Composable
-private fun ShimmerGradientButton(
+internal fun ShimmerGradientButton(
     label: String,
     isLoading: Boolean,
     onClick: () -> Unit,
-    testTag: String
+    testTag: String,
+    enabled: Boolean = true
 ) {
     val infinite = rememberInfiniteTransition(label = "cta_shine")
     val shift by infinite.animateFloat(
@@ -991,15 +1331,19 @@ private fun ShimmerGradientButton(
         start = Offset(x = -350f + shift * 1100f, y = 0f),
         end = Offset(x = 150f + shift * 1100f, y = 180f)
     )
+    val inactiveColor = FlexLoginMuted.copy(alpha = 0.42f)
 
     Box(
         modifier = Modifier
             .fillMaxWidth()
             .height(54.dp)
             .clip(shape)
-            .background(brush = gradientBrush)
+            .then(
+                if (enabled) Modifier.background(brush = gradientBrush)
+                else Modifier.background(color = inactiveColor)
+            )
             .clickable(
-                enabled = !isLoading,
+                enabled = enabled && !isLoading,
                 interactionSource = remember { MutableInteractionSource() },
                 indication = ripple(color = FlexLoginLime.copy(alpha = 0.35f)),
                 onClick = onClick
@@ -1020,7 +1364,7 @@ private fun ShimmerGradientButton(
                     fontFamily = AnybodyFontFamily,
                     fontWeight = FontWeight.ExtraBold,
                     fontSize = 18.sp,
-                    color = FlexLoginHeroWhite
+                    color = if (enabled) FlexLoginHeroWhite else FlexLoginHeroWhite.copy(alpha = 0.8f)
                 )
             )
         }

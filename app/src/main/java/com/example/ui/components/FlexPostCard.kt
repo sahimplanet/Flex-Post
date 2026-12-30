@@ -29,6 +29,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import com.example.ui.screens.filterColorFilter
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.CardGiftcard
 import androidx.compose.material.icons.outlined.BookmarkBorder
 import androidx.compose.material.icons.outlined.ChatBubbleOutline
 import androidx.compose.material.icons.outlined.FavoriteBorder
@@ -73,6 +74,24 @@ import com.example.R
 import com.example.data.model.FlexPost
 import com.example.data.model.PollData
 import com.example.data.model.QuotedPost
+import android.media.MediaPlayer
+import android.net.Uri
+import android.view.Gravity
+import android.view.ViewGroup
+import android.widget.FrameLayout
+import android.widget.VideoView
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.material.icons.automirrored.rounded.VolumeOff
+import androidx.compose.material.icons.automirrored.rounded.VolumeUp
+import androidx.compose.material.icons.rounded.Pause
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.example.ui.theme.FlexThemeTokens
 
 @Composable
@@ -104,6 +123,9 @@ fun FlexPostCard(
     onReportClick: () -> Unit,
     onDeleteClick: () -> Unit,
     onPollVote: (Int) -> Unit,
+    onManageEffectsClick: (() -> Unit)? = null,
+    autoPlayVideo: Boolean = false,
+    showVideoLikeOverlay: Boolean = false,
     modifier: Modifier = Modifier
 ) {
     var menuExpanded by remember { mutableStateOf(false) }
@@ -233,6 +255,16 @@ fun FlexPostCard(
                                 }
                             )
                             if (isOwnPost) {
+                                if (onManageEffectsClick != null) {
+                                    DropdownMenuItem(
+                                        text = { Text("Effects on this post") },
+                                        leadingIcon = { Icon(Icons.Outlined.CardGiftcard, contentDescription = null) },
+                                        onClick = {
+                                            menuExpanded = false
+                                            onManageEffectsClick()
+                                        }
+                                    )
+                                }
                                 DropdownMenuItem(
                                     text = {
                                         Text(
@@ -495,33 +527,13 @@ fun FlexPostCard(
                     }
                 } else if (!post.videoUriString.isNullOrBlank()) {
                     Spacer(modifier = Modifier.height(10.dp))
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .aspectRatio(16f / 9f)
-                            .clip(RoundedCornerShape(14.dp))
-                            .background(Color(0xFF111827)),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .size(52.dp)
-                                .clip(CircleShape)
-                                .background(Color.White.copy(alpha = 0.22f)),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.PlayArrow,
-                                contentDescription = "Video attachment",
-                                tint = Color.White,
-                                modifier = Modifier.size(30.dp)
-                            )
-                        }
-                        VideoDurationBadge(
-                            durationSeconds = post.videoDurationSeconds.coerceAtLeast(1),
-                            modifier = Modifier.align(Alignment.BottomEnd).padding(10.dp)
-                        )
-                    }
+                    FlexInlineVideoPlayer(
+                        videoUrl = post.videoUriString,
+                        durationSeconds = post.videoDurationSeconds.coerceAtLeast(1),
+                        autoPlay = autoPlayVideo,
+                        postId = post.id,
+                        likesCount = if (showVideoLikeOverlay && canSeeLikesCount) likesCount else null
+                    )
                 }
 
                 // Interactive poll
@@ -597,6 +609,297 @@ fun FlexPostCard(
                     }
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun FlexInlineVideoPlayer(
+    videoUrl: String,
+    durationSeconds: Int,
+    autoPlay: Boolean,
+    postId: String,
+    likesCount: Int? = null,
+    modifier: Modifier = Modifier
+) {
+    val isInspection = LocalInspectionMode.current
+    if (isInspection) {
+        Box(
+            modifier = modifier
+                .fillMaxWidth()
+                .aspectRatio(16f / 9f)
+                .clip(RoundedCornerShape(14.dp))
+                .background(Color(0xFF111827)),
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(
+                imageVector = Icons.Rounded.PlayArrow,
+                contentDescription = "Video attachment",
+                tint = Color.White,
+                modifier = Modifier.size(36.dp)
+            )
+            VideoDurationBadge(
+                durationSeconds = durationSeconds,
+                modifier = Modifier.align(Alignment.BottomEnd).padding(10.dp)
+            )
+            if (likesCount != null) {
+                VideoLikesBadge(
+                    likesCount = likesCount,
+                    modifier = Modifier.align(Alignment.TopStart).padding(10.dp)
+                )
+            }
+        }
+        return
+    }
+
+    val lifecycleOwner = LocalLifecycleOwner.current
+    var userOverridePlay by remember(videoUrl) { mutableStateOf<Boolean?>(null) }
+    var isMuted by remember(videoUrl) { mutableStateOf(true) }
+    var isPrepared by remember(videoUrl) { mutableStateOf(false) }
+    var hasError by remember(videoUrl) { mutableStateOf(false) }
+    var retryKey by remember(videoUrl) { mutableStateOf(0) }
+    var mediaPlayerRef by remember(videoUrl) { mutableStateOf<MediaPlayer?>(null) }
+    var videoViewRef by remember(videoUrl) { mutableStateOf<VideoView?>(null) }
+
+    val shouldPlay = userOverridePlay ?: autoPlay
+    val latestShouldPlay by rememberUpdatedState(shouldPlay)
+    val latestIsMuted by rememberUpdatedState(isMuted)
+
+    LaunchedEffect(autoPlay) {
+        // When user leaves focus or turns off auto-play, clear manual override only if autoPlay turns off
+        if (!autoPlay && userOverridePlay == null) {
+            videoViewRef?.let { vv -> if (vv.isPlaying) vv.pause() }
+        }
+    }
+
+    LaunchedEffect(shouldPlay, isPrepared, videoViewRef) {
+        val vv = videoViewRef ?: return@LaunchedEffect
+        if (!isPrepared || hasError) return@LaunchedEffect
+        runCatching {
+            if (shouldPlay) {
+                val vol = if (isMuted) 0f else 1f
+                mediaPlayerRef?.setVolume(vol, vol)
+                if (!vv.isPlaying) vv.start()
+            } else {
+                if (vv.isPlaying) vv.pause()
+            }
+        }
+    }
+
+    LaunchedEffect(isMuted, mediaPlayerRef) {
+        runCatching {
+            val vol = if (isMuted) 0f else 1f
+            mediaPlayerRef?.setVolume(vol, vol)
+        }
+    }
+
+    DisposableEffect(lifecycleOwner, videoViewRef) {
+        val observer = LifecycleEventObserver { _, event ->
+            val vv = videoViewRef ?: return@LifecycleEventObserver
+            when (event) {
+                Lifecycle.Event.ON_PAUSE, Lifecycle.Event.ON_STOP -> {
+                    runCatching { if (vv.isPlaying) vv.pause() }
+                }
+                Lifecycle.Event.ON_RESUME -> {
+                    if (latestShouldPlay && isPrepared && !hasError) {
+                        runCatching {
+                            val vol = if (latestIsMuted) 0f else 1f
+                            mediaPlayerRef?.setVolume(vol, vol)
+                            if (!vv.isPlaying) vv.start()
+                        }
+                    }
+                }
+                else -> Unit
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+            runCatching {
+                videoViewRef?.stopPlayback()
+            }
+            mediaPlayerRef = null
+        }
+    }
+
+    Box(
+        modifier = modifier
+            .fillMaxWidth()
+            .aspectRatio(16f / 9f)
+            .clip(RoundedCornerShape(14.dp))
+            .background(Color(0xFF111827))
+            .clickable {
+                if (hasError) {
+                    hasError = false
+                    isPrepared = false
+                    userOverridePlay = true
+                    retryKey++
+                } else {
+                    userOverridePlay = !shouldPlay
+                }
+            }
+            .testTag("video_preview_$postId"),
+        contentAlignment = Alignment.Center
+    ) {
+        if (!hasError) {
+            AndroidView(
+                factory = { context ->
+                    FrameLayout(context).apply {
+                        val vv = VideoView(context).apply {
+                            layoutParams = FrameLayout.LayoutParams(
+                                ViewGroup.LayoutParams.MATCH_PARENT,
+                                ViewGroup.LayoutParams.MATCH_PARENT,
+                                Gravity.CENTER
+                            )
+                            setOnPreparedListener { mp ->
+                                mp.isLooping = true
+                                val vol = if (latestIsMuted) 0f else 1f
+                                mp.setVolume(vol, vol)
+                                mediaPlayerRef = mp
+                                isPrepared = true
+                                if (latestShouldPlay) {
+                                    start()
+                                } else {
+                                    runCatching { seekTo(100) }
+                                }
+                            }
+                            setOnErrorListener { _, _, _ ->
+                                hasError = true
+                                isPrepared = false
+                                true
+                            }
+                            setVideoURI(Uri.parse(videoUrl))
+                        }
+                        videoViewRef = vv
+                        tag = "$videoUrl#$retryKey"
+                        addView(vv)
+                    }
+                },
+                update = { container ->
+                    val vv = container.getChildAt(0) as? VideoView ?: return@AndroidView
+                    val expectedTag = "$videoUrl#$retryKey"
+                    if (container.tag != expectedTag) {
+                        container.tag = expectedTag
+                        isPrepared = false
+                        mediaPlayerRef = null
+                        vv.setVideoURI(Uri.parse(videoUrl))
+                    }
+                },
+                modifier = Modifier.fillMaxSize()
+            )
+        }
+
+        if (!isPrepared && !hasError && shouldPlay) {
+            CircularProgressIndicator(
+                color = Color.White,
+                strokeWidth = 2.5.dp,
+                modifier = Modifier.size(30.dp)
+            )
+        }
+
+        if (!shouldPlay || hasError) {
+            Box(
+                modifier = Modifier
+                    .size(54.dp)
+                    .clip(CircleShape)
+                    .background(Color.Black.copy(alpha = 0.56f)),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.PlayArrow,
+                    contentDescription = if (hasError) "Retry video playback" else "Play video",
+                    tint = Color.White,
+                    modifier = Modifier.size(32.dp)
+                )
+            }
+        } else if (isPrepared) {
+            IconButton(
+                onClick = { isMuted = !isMuted },
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .padding(4.dp)
+                    .testTag("video_mute_$postId")
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(32.dp)
+                        .clip(CircleShape)
+                        .background(Color.Black.copy(alpha = 0.58f)),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = if (isMuted) Icons.AutoMirrored.Rounded.VolumeOff else Icons.AutoMirrored.Rounded.VolumeUp,
+                        contentDescription = if (isMuted) "Unmute video" else "Mute video",
+                        tint = Color.White,
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
+            }
+            IconButton(
+                onClick = { userOverridePlay = false },
+                modifier = Modifier
+                    .align(Alignment.BottomStart)
+                    .padding(4.dp)
+                    .testTag("video_pause_$postId")
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(32.dp)
+                        .clip(CircleShape)
+                        .background(Color.Black.copy(alpha = 0.58f)),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Pause,
+                        contentDescription = "Pause video",
+                        tint = Color.White,
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
+            }
+        }
+
+        if (likesCount != null) {
+            VideoLikesBadge(
+                likesCount = likesCount,
+                modifier = Modifier
+                    .align(Alignment.TopStart)
+                    .padding(10.dp)
+                    .testTag("video_likes_badge_$postId")
+            )
+        }
+
+        VideoDurationBadge(
+            durationSeconds = durationSeconds,
+            modifier = Modifier.align(Alignment.BottomEnd).padding(10.dp)
+        )
+    }
+}
+
+@Composable
+private fun VideoLikesBadge(likesCount: Int, modifier: Modifier = Modifier) {
+    Surface(
+        shape = RoundedCornerShape(8.dp),
+        color = Color.Black.copy(alpha = 0.68f),
+        modifier = modifier
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            Icon(
+                imageVector = Icons.Rounded.Favorite,
+                contentDescription = "Likes",
+                tint = Color(0xFFFF4D8D),
+                modifier = Modifier.size(13.dp)
+            )
+            Text(
+                text = "$likesCount ${if (likesCount == 1) "like" else "likes"}",
+                style = MaterialTheme.typography.labelSmall,
+                color = Color.White,
+                fontWeight = FontWeight.SemiBold
+            )
         }
     }
 }

@@ -147,7 +147,8 @@ fun ThreadDetailScreen(
                         onDelete(rootPost)
                         onBack()
                     },
-                    onPollVote = { idx -> onPollVote(rootPost.id, idx) }
+                    onPollVote = { idx -> onPollVote(rootPost.id, idx) },
+                    autoPlayVideo = state.preferences.autoPlayMedia
                 )
                 HairlineDivider()
             }

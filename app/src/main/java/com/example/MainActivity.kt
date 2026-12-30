@@ -63,16 +63,21 @@ import coil.disk.DiskCache
 import coil.memory.MemoryCache
 import com.example.data.model.EditProfileField
 import com.example.data.model.FeedTab
+import com.example.ui.EffectsViewModel
 import com.example.ui.FlexViewModel
+import com.example.ui.components.EffectPaymentConfirmSheet
 import com.example.ui.screens.AddStoryDialog
+import com.example.ui.screens.AdminEffectsScreen
 import com.example.ui.screens.AuthSheet
 import com.example.ui.screens.BlockListScreen
 import com.example.ui.screens.ComposeThreadSheet
 import com.example.ui.screens.CreateAiTabDialog
+import com.example.ui.screens.EarnSettingsScreen
 import com.example.ui.screens.EditProfileFieldScreen
 import com.example.ui.screens.EditProfileScreen
 import com.example.ui.screens.ExploreScreen
 import com.example.ui.screens.FeedScreen
+import com.example.ui.screens.FlexLoginContent
 import com.example.ui.screens.FriendsScreen
 import com.example.ui.screens.InboxScreen
 import com.example.ui.screens.LinkPhoneDialog
@@ -84,11 +89,11 @@ import com.example.ui.screens.StoryViewerDialog
 import com.example.ui.screens.ThreadDetailScreen
 import com.example.ui.screens.UserProfilePreviewScreen
 import com.example.ui.screens.VideoComposerScreen
+import com.example.ui.screens.WalletScreen
 import com.example.ui.theme.FlexTheme
 import java.io.File
 
 private const val ROUTE_FOR_YOU = "for_you"
-private const val ROUTE_FOLLOWING = "following"
 private const val ROUTE_FRIENDS = "friends"
 private const val ROUTE_INBOX = "inbox"
 private const val ROUTE_PROFILE = "profile"
@@ -101,6 +106,9 @@ private const val ROUTE_REPORTS = "reports"
 private const val ROUTE_THREAD = "thread/{postId}"
 private const val ROUTE_VIDEO_COMPOSER = "video_composer"
 private const val ROUTE_USER_PROFILE = "user_profile/{userId}"
+private const val ROUTE_EARN_SETTINGS = "earn_settings"
+private const val ROUTE_WALLET = "wallet"
+private const val ROUTE_ADMIN_EFFECTS = "admin_effects"
 
 private data class FlexNavDestination(
     val route: String,
@@ -109,11 +117,10 @@ private data class FlexNavDestination(
     val unselectedIcon: ImageVector
 )
 
-// Exact 5-tab bottom navigation matching the user's Flex screenshot:
-// For You | Following | Friends | Inbox | Profile
+// 4-tab bottom navigation: For You | Friends | Inbox | Profile
+// ("Following" remains inside the For You screen's horizontal feed tabs.)
 private val topLevelDestinations = listOf(
     FlexNavDestination(ROUTE_FOR_YOU, "For You", Icons.Rounded.Home, Icons.Outlined.Home),
-    FlexNavDestination(ROUTE_FOLLOWING, "Following", Icons.Rounded.Groups, Icons.Outlined.Groups),
     FlexNavDestination(ROUTE_FRIENDS, "Friends", Icons.Rounded.Group, Icons.Outlined.Group),
     FlexNavDestination(ROUTE_INBOX, "Inbox", Icons.Rounded.Inbox, Icons.Outlined.Inbox),
     FlexNavDestination(ROUTE_PROFILE, "Profile", Icons.Rounded.Person, Icons.Outlined.PersonOutline)
@@ -122,6 +129,9 @@ private val topLevelDestinations = listOf(
 class MainActivity : ComponentActivity() {
     private val flexViewModel: FlexViewModel by lazy {
         ViewModelProvider(this)[FlexViewModel::class.java]
+    }
+    private val effectsViewModel: EffectsViewModel by lazy {
+        ViewModelProvider(this)[EffectsViewModel::class.java]
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -148,7 +158,7 @@ class MainActivity : ComponentActivity() {
         setContent {
             val state by flexViewModel.uiState.collectAsStateWithLifecycle()
             FlexTheme(appearanceMode = state.preferences.appearanceMode) {
-                FlexAppRoot(viewModel = flexViewModel)
+                FlexAppRoot(viewModel = flexViewModel, effectsViewModel = effectsViewModel)
             }
         }
     }
@@ -161,8 +171,9 @@ class MainActivity : ComponentActivity() {
 }
 
 @Composable
-fun FlexAppRoot(viewModel: FlexViewModel) {
+fun FlexAppRoot(viewModel: FlexViewModel, effectsViewModel: EffectsViewModel) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
+    val effectsState by effectsViewModel.uiState.collectAsStateWithLifecycle()
     val navController = rememberNavController()
     val backStackEntry by navController.currentBackStackEntryAsState()
     val currentRoute = backStackEntry?.destination?.route ?: ROUTE_FOR_YOU
@@ -170,6 +181,51 @@ fun FlexAppRoot(viewModel: FlexViewModel) {
     var showComposer by remember { mutableStateOf(false) }
     var showCreateAiTab by remember { mutableStateOf(false) }
     var showAddStory by remember { mutableStateOf(false) }
+
+    LaunchedEffect(state.currentUser?.id) {
+        effectsViewModel.bindUser(state.currentUser?.id)
+    }
+
+    if (!state.isSignedIn) {
+        val view = androidx.compose.ui.platform.LocalView.current
+        androidx.compose.runtime.DisposableEffect(view) {
+            val window = (view.context as? android.app.Activity)?.window
+            val controller = window?.let { androidx.core.view.WindowCompat.getInsetsController(it, view) }
+            val prevLightStatus = controller?.isAppearanceLightStatusBars
+            val prevLightNav = controller?.isAppearanceLightNavigationBars
+            controller?.isAppearanceLightStatusBars = false
+            controller?.isAppearanceLightNavigationBars = true
+            onDispose {
+                if (prevLightStatus != null) controller.isAppearanceLightStatusBars = prevLightStatus
+                if (prevLightNav != null) controller.isAppearanceLightNavigationBars = prevLightNav
+            }
+        }
+        FlexLoginContent(
+            authPrompt = state.authPrompt,
+            onDismiss = viewModel::dismissAuthSheet,
+            onClearFeedback = viewModel::clearAuthFeedback,
+            onSignInEmail = viewModel::signInWithEmail,
+            onSignUpEmail = viewModel::signUpWithEmail,
+            onVerifyEmailOtp = viewModel::verifyEmailSignupCode,
+            onResendEmailOtp = viewModel::resendEmailVerificationCode,
+            onResetEmailVerification = viewModel::resetEmailVerification,
+            onOpenForgotPassword = viewModel::openForgotPassword,
+            onSendPasswordReset = viewModel::sendPasswordResetEmail,
+            onVerifyRecoveryCode = viewModel::verifyPasswordRecoveryCode,
+            onUpdatePassword = viewModel::updatePasswordAfterRecovery,
+            onResetPasswordFlow = viewModel::resetPasswordFlow,
+            onSendPhoneOtp = viewModel::sendSignInPhoneOtp,
+            onVerifyPhoneOtp = viewModel::verifySignInPhoneOtp,
+            onResetPhoneOtp = viewModel::resetAuthPhoneOtp,
+            onGoogleSignIn = viewModel::signInWithGoogleToken,
+            onGoogleOAuthFallback = viewModel::signInWithGoogleOAuthBrowser,
+            onAuthError = viewModel::reportAuthError,
+            onCheckSignupUsername = viewModel::checkUsernameAvailabilityForSignUp,
+            onClearUsernameSuggestions = viewModel::clearUsernameSuggestions,
+            showBackButton = false
+        )
+        return
+    }
 
     val unreadInboxCount = remember(state.activityItems, state.conversations) {
         state.activityItems.count { it.isUnread } + state.conversations.sumOf { it.unreadCount }
@@ -191,8 +247,6 @@ fun FlexAppRoot(viewModel: FlexViewModel) {
     fun navigateTopLevel(route: String) {
         if (route == ROUTE_FOR_YOU) {
             viewModel.selectFeedTab(FeedTab.FOR_YOU)
-        } else if (route == ROUTE_FOLLOWING) {
-            viewModel.selectFeedTab(FeedTab.FOLLOWING)
         }
         navController.navigate(route) {
             popUpTo(ROUTE_FOR_YOU) { saveState = true }
@@ -211,38 +265,55 @@ fun FlexAppRoot(viewModel: FlexViewModel) {
             snackbarHost = { SnackbarHost(hostState = snackbarHostState) },
             bottomBar = {
                 if (!useRail && showChrome) {
-                    NavigationBar(
-                        windowInsets = WindowInsets.navigationBars,
-                        containerColor = MaterialTheme.colorScheme.surface
-                    ) {
-                        topLevelDestinations.forEach { dest ->
-                            val selected = currentRoute == dest.route
-                            NavigationBarItem(
-                                selected = selected,
-                                onClick = { navigateTopLevel(dest.route) },
-                                modifier = Modifier.testTag("nav_${dest.route}"),
-                                colors = NavigationBarItemDefaults.colors(
-                                    indicatorColor = MaterialTheme.colorScheme.primaryContainer,
-                                    selectedIconColor = MaterialTheme.colorScheme.primary,
-                                    selectedTextColor = MaterialTheme.colorScheme.onBackground
-                                ),
-                                icon = {
-                                    if (dest.route == ROUTE_INBOX && unreadInboxCount > 0) {
-                                        BadgedBox(badge = { Badge { Text(unreadInboxCount.toString()) } }) {
+                    androidx.compose.foundation.layout.Column {
+                        androidx.compose.material3.HorizontalDivider(
+                            thickness = 2.dp,
+                            color = com.example.ui.theme.FlexThemeTokens.colors.brandLime
+                        )
+                        NavigationBar(
+                            windowInsets = WindowInsets.navigationBars,
+                            containerColor = MaterialTheme.colorScheme.surface
+                        ) {
+                            topLevelDestinations.forEach { dest ->
+                                val selected = currentRoute == dest.route
+                                NavigationBarItem(
+                                    selected = selected,
+                                    onClick = { navigateTopLevel(dest.route) },
+                                    modifier = Modifier.testTag("nav_${dest.route}"),
+                                    colors = NavigationBarItemDefaults.colors(
+                                        indicatorColor = MaterialTheme.colorScheme.tertiaryContainer,
+                                        selectedIconColor = MaterialTheme.colorScheme.onTertiaryContainer,
+                                        selectedTextColor = MaterialTheme.colorScheme.primary,
+                                        unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant
+                                    ),
+                                    icon = {
+                                        if (dest.route == ROUTE_INBOX && unreadInboxCount > 0) {
+                                            BadgedBox(
+                                                badge = {
+                                                    Badge(
+                                                        containerColor = com.example.ui.theme.FlexThemeTokens.colors.brandPink,
+                                                        contentColor = com.example.ui.theme.FlexLoginInk
+                                                    ) {
+                                                        Text(unreadInboxCount.toString())
+                                                    }
+                                                }
+                                            ) {
+                                                Icon(
+                                                    imageVector = if (selected) dest.selectedIcon else dest.unselectedIcon,
+                                                    contentDescription = dest.label
+                                                )
+                                            }
+                                        } else {
                                             Icon(
                                                 imageVector = if (selected) dest.selectedIcon else dest.unselectedIcon,
                                                 contentDescription = dest.label
                                             )
                                         }
-                                    } else {
-                                        Icon(
-                                            imageVector = if (selected) dest.selectedIcon else dest.unselectedIcon,
-                                            contentDescription = dest.label
-                                        )
-                                    }
-                                },
-                                label = { Text(dest.label) }
-                            )
+                                    },
+                                    label = { Text(dest.label) }
+                                )
+                            }
                         }
                     }
                 }
@@ -263,9 +334,25 @@ fun FlexAppRoot(viewModel: FlexViewModel) {
                             NavigationRailItem(
                                 selected = selected,
                                 onClick = { navigateTopLevel(dest.route) },
+                                colors = androidx.compose.material3.NavigationRailItemDefaults.colors(
+                                    indicatorColor = MaterialTheme.colorScheme.tertiaryContainer,
+                                    selectedIconColor = MaterialTheme.colorScheme.onTertiaryContainer,
+                                    selectedTextColor = MaterialTheme.colorScheme.primary,
+                                    unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant
+                                ),
                                 icon = {
                                     if (dest.route == ROUTE_INBOX && unreadInboxCount > 0) {
-                                        BadgedBox(badge = { Badge { Text(unreadInboxCount.toString()) } }) {
+                                        BadgedBox(
+                                            badge = {
+                                                Badge(
+                                                    containerColor = com.example.ui.theme.FlexThemeTokens.colors.brandPink,
+                                                    contentColor = com.example.ui.theme.FlexLoginInk
+                                                ) {
+                                                    Text(unreadInboxCount.toString())
+                                                }
+                                            }
+                                        ) {
                                             Icon(
                                                 imageVector = if (selected) dest.selectedIcon else dest.unselectedIcon,
                                                 contentDescription = dest.label
@@ -296,39 +383,6 @@ fun FlexAppRoot(viewModel: FlexViewModel) {
                         composable(ROUTE_FOR_YOU) {
                             FeedScreen(
                                 state = state,
-                                onSelectCustomTab = viewModel::selectCustomTab,
-                                onAddAiTabClick = { showCreateAiTab = true },
-                                onRefresh = viewModel::refreshFeed,
-                                onComposeClick = {
-                                    if (viewModel.requireAuth("Sign in or create an account to post on Flex.")) {
-                                        showComposer = true
-                                    }
-                                },
-                                onSearchClick = { navController.navigate(ROUTE_EXPLORE) },
-                                onOpenAuth = { viewModel.openAuthSheet() },
-                                onOpenProfile = { uid ->
-                                    if (uid == state.currentUser?.id) navigateTopLevel(ROUTE_PROFILE)
-                                    else navController.navigate("user_profile/$uid")
-                                },
-                                onOpenThread = { post -> navController.navigate("thread/${post.id}") },
-                                onLike = viewModel::toggleLike,
-                                onRepost = viewModel::toggleRepost,
-                                onQuote = viewModel::openQuoteComposer,
-                                onShare = viewModel::sharePost,
-                                onBookmark = viewModel::toggleBookmark,
-                                onBlock = { p -> viewModel.blockUser(p.authorId, p.authorHandle, p.authorName) },
-                                onReport = viewModel::openReportSheet,
-                                onDelete = viewModel::deletePost,
-                                onPollVote = viewModel::voteInPoll
-                            )
-                        }
-
-                        composable(ROUTE_FOLLOWING) {
-                            FeedScreen(
-                                state = state.copy(
-                                    selectedFeedTab = FeedTab.FOLLOWING,
-                                    selectedCustomTabId = "tab_following"
-                                ),
                                 onSelectCustomTab = viewModel::selectCustomTab,
                                 onAddAiTabClick = { showCreateAiTab = true },
                                 onRefresh = viewModel::refreshFeed,
@@ -472,7 +526,11 @@ fun FlexAppRoot(viewModel: FlexViewModel) {
                                     field = field,
                                     user = user,
                                     onBack = { navController.popBackStack() },
-                                    onSave = { value -> viewModel.updateProfileField(field, value) }
+                                    onSave = { value -> viewModel.updateProfileField(field, value) },
+                                    takenHandles = viewModel.takenHandlesExcluding(user.id),
+                                    onCheckHandleSuggestions = { candidate ->
+                                        viewModel.suggestAvailableHandlesIfTaken(candidate, excludeUserId = user.id)
+                                    }
                                 )
                             } else {
                                 LaunchedEffect(Unit) { navController.popBackStack() }
@@ -493,11 +551,49 @@ fun FlexAppRoot(viewModel: FlexViewModel) {
                                 onSetPrivateProfile = viewModel::setPrivateProfile,
                                 onOpenBlockList = { navController.navigate(ROUTE_BLOCK_LIST) },
                                 onOpenReports = { navController.navigate(ROUTE_REPORTS) },
+                                onOpenEarn = { navController.navigate(ROUTE_EARN_SETTINGS) },
+                                onOpenWallet = { navController.navigate(ROUTE_WALLET) },
+                                walletBalanceCents = effectsState.wallet.availableCents,
                                 onOpenAuth = { tab -> viewModel.openAuthSheet(tab) },
                                 onOpenPhoneLink = viewModel::openPhoneLinkDialog,
                                 onOpenEditProfile = { navController.navigate(ROUTE_EDIT_PROFILE) },
                                 onRemoveVerification = viewModel::removeVerificationStatus,
                                 onSignOut = viewModel::signOut
+                            )
+                        }
+
+                        composable(ROUTE_EARN_SETTINGS) {
+                            EarnSettingsScreen(
+                                user = state.currentUser,
+                                effectsState = effectsState,
+                                onBack = { navController.popBackStack() },
+                                onOpenWallet = { navController.navigate(ROUTE_WALLET) },
+                                onOpenAdmin = { navController.navigate(ROUTE_ADMIN_EFFECTS) },
+                                onOpenVerifyPhone = viewModel::openPhoneLinkDialog,
+                                onUpdateEligibilityDraft = effectsViewModel::updateEligibilityDraft,
+                                onToggleMaster = effectsViewModel::setMasterMonetizationEnabled,
+                                onToggleEffect = effectsViewModel::toggleEffect,
+                                onSetDailyLimitCents = effectsViewModel::setDailySpendLimitCents
+                            )
+                        }
+
+                        composable(ROUTE_WALLET) {
+                            WalletScreen(
+                                effectsState = effectsState,
+                                onBack = { navController.popBackStack() },
+                                onRefresh = effectsViewModel::refresh,
+                                onSetFilter = effectsViewModel::setWalletFilter,
+                                onTopUp = effectsViewModel::initiateTopUp,
+                                onWithdraw = effectsViewModel::requestWithdrawal
+                            )
+                        }
+
+                        composable(ROUTE_ADMIN_EFFECTS) {
+                            AdminEffectsScreen(
+                                effectsState = effectsState,
+                                onBack = { navController.popBackStack() },
+                                onSaveConfig = effectsViewModel::adminSaveConfig,
+                                onIssueRefund = { txId -> effectsViewModel.adminIssueRefund(txId) }
                             )
                         }
 
@@ -592,12 +688,22 @@ fun FlexAppRoot(viewModel: FlexViewModel) {
             onClearFeedback = viewModel::clearAuthFeedback,
             onSignInEmail = viewModel::signInWithEmail,
             onSignUpEmail = viewModel::signUpWithEmail,
+            onVerifyEmailOtp = viewModel::verifyEmailSignupCode,
+            onResendEmailOtp = viewModel::resendEmailVerificationCode,
+            onResetEmailVerification = viewModel::resetEmailVerification,
+            onOpenForgotPassword = viewModel::openForgotPassword,
+            onSendPasswordReset = viewModel::sendPasswordResetEmail,
+            onVerifyRecoveryCode = viewModel::verifyPasswordRecoveryCode,
+            onUpdatePassword = viewModel::updatePasswordAfterRecovery,
+            onResetPasswordFlow = viewModel::resetPasswordFlow,
             onSendPhoneOtp = viewModel::sendSignInPhoneOtp,
             onVerifyPhoneOtp = viewModel::verifySignInPhoneOtp,
             onResetPhoneOtp = viewModel::resetAuthPhoneOtp,
             onGoogleSignIn = viewModel::signInWithGoogleToken,
             onGoogleOAuthFallback = viewModel::signInWithGoogleOAuthBrowser,
-            onAuthError = viewModel::reportAuthError
+            onAuthError = viewModel::reportAuthError,
+            onCheckSignupUsername = viewModel::checkUsernameAvailabilityForSignUp,
+            onClearUsernameSuggestions = viewModel::clearUsernameSuggestions
         )
     }
 
@@ -670,6 +776,17 @@ fun FlexAppRoot(viewModel: FlexViewModel) {
             onDismiss = viewModel::dismissReportSheet,
             onSubmit = { reason, details ->
                 viewModel.submitReport(target, reason, details)
+            }
+        )
+    }
+
+    effectsState.pendingConfirmation?.let { confirm ->
+        EffectPaymentConfirmSheet(
+            confirmation = confirm,
+            platformFeeBps = effectsState.config.platformFeeBps,
+            onDismiss = effectsViewModel::dismissConfirmation,
+            onConfirm = { dontAsk ->
+                effectsViewModel.confirmFirstTimeEffectPayment(confirm.effectType, dontAsk)
             }
         )
     }

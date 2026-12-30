@@ -30,6 +30,7 @@ import com.example.data.model.FlexPost
 import com.example.data.model.FlexUiState
 import com.example.data.model.FriendActivityItem
 import com.example.data.model.FriendActivityType
+import com.example.data.model.LastAccountInfo
 import com.example.data.model.MAX_BIO_WORDS
 import com.example.data.model.PhoneLinkState
 import com.example.data.model.PollData
@@ -42,13 +43,18 @@ import com.example.data.model.ReportStatus
 import com.example.data.model.SocialPlatform
 import com.example.data.model.StoryItem
 import com.example.data.model.UserProfile
+import com.example.data.model.generateUsernameSuggestions
 import com.example.data.model.VideoPostSettings
 import com.example.data.model.VisibilityScope
 import com.example.data.model.countWords
 import com.example.data.preferences.FlexPreferencesStore
+import com.example.data.remote.EmailSignUpOutcome
 import com.example.data.remote.FlexRemoteClient
 import com.example.data.remote.ServiceConfig
+import com.example.data.remote.SupabaseAuthManager
+import com.example.data.remote.SupabaseAuthManager.toFlexSession
 import com.example.data.repository.FlexStarterData
+import io.github.jan.supabase.auth.status.SessionStatus
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -96,6 +102,7 @@ class FlexViewModel(application: Application) : AndroidViewModel(application) {
     private var pendingPhoneChange: Boolean = false
     private var activeUserIdForPrefs: String? = null
     private val typingJobs: MutableMap<String, Job> = mutableMapOf()
+    private var emailResendJob: Job? = null
 
     init {
         viewModelScope.launch {
@@ -134,6 +141,15 @@ class FlexViewModel(application: Application) : AndroidViewModel(application) {
                         posts = state.posts.map {
                             if (it.authorId == current.id) it.copy(authorAvatarUriString = nextAvatar) else it
                         }
+                    )
+                }
+            }
+        }
+        viewModelScope.launch {
+            prefsStore.lastAccountFlow.collect { lastAccount ->
+                _uiState.update { state ->
+                    state.copy(
+                        authPrompt = state.authPrompt.copy(lastAccount = lastAccount)
                     )
                 }
             }
@@ -211,7 +227,78 @@ class FlexViewModel(application: Application) : AndroidViewModel(application) {
             }
 
             if (ServiceConfig.isSupabaseConfigured) {
+                observeSupabaseAuthSession()
                 syncFromRemote()
+            }
+        }
+    }
+
+    private fun observeSupabaseAuthSession() {
+        viewModelScope.launch {
+            SupabaseAuthManager.sessionStatusFlow.collect { status ->
+                when (status) {
+                    is SessionStatus.Authenticated -> {
+                        val flexSession = status.session.toFlexSession()
+                        if (flexSession.userId.isBlank()) return@collect
+                        remote.restoreSession(flexSession)
+                        cacheStore.saveSession(flexSession)
+                        val existing = _uiState.value.currentUser
+                        val activeAuthCall = (_uiState.value.authPrompt.isVisible && _uiState.value.authPrompt.isLoading) ||
+                            _uiState.value.authPrompt.isResetPasswordMode
+                        if (!activeAuthCall && (existing == null || existing.id != flexSession.userId)) {
+                            val displayName = flexSession.displayName
+                                ?: flexSession.email?.substringBefore("@")?.replaceFirstChar { it.uppercase() }
+                                ?: "Flex Member"
+                            val handle = (flexSession.displayName ?: flexSession.email?.substringBefore("@") ?: "flex")
+                                .lowercase().replace(Regex("[^a-z0-9_]"), "")
+                                .ifBlank { "flex_${flexSession.userId.takeLast(4)}" }
+                            val restored = cachedProfilesMap[flexSession.userId] ?: buildDefaultProfile(
+                                userId = flexSession.userId,
+                                displayName = displayName,
+                                handle = handle,
+                                email = flexSession.email,
+                                phoneE164 = flexSession.phone,
+                                phoneVerified = flexSession.phoneVerified,
+                                provider = detectProvider(flexSession.provider)
+                            )
+                            cachedProfilesMap[restored.id] = restored
+                            activeUserIdForPrefs = restored.id
+                            restored.email?.takeIf { it.isNotBlank() }?.let { email ->
+                                prefsStore.saveLastAccount(
+                                    LastAccountInfo(
+                                        email = email,
+                                        displayName = restored.displayName,
+                                        handle = restored.handle,
+                                        avatarUrl = FlexRemoteClient.sanitizeRemoteMediaUrl(restored.avatarUriString)
+                                    )
+                                )
+                            }
+                            val engagement = cacheStore.loadEngagement(restored.id)
+                            _uiState.update { state ->
+                                state.copy(
+                                    currentUser = restored,
+                                    profiles = mergeProfiles(cachedProfilesMap.values.toList(), state.profiles, restored),
+                                    likedPostIds = engagement.likedPostIds,
+                                    repostedPostIds = engagement.repostedPostIds,
+                                    bookmarkedPostIds = engagement.bookmarkedPostIds,
+                                    followingUserIds = if (engagement.followingUserIds.isNotEmpty()) engagement.followingUserIds else state.followingUserIds,
+                                    blockedUsers = engagement.blockedUsers,
+                                    reports = engagement.reports
+                                )
+                            }
+                            syncFromRemote()
+                        }
+                    }
+                    is SessionStatus.NotAuthenticated -> {
+                        if (status.isSignOut && _uiState.value.currentUser != null) {
+                            clearLocalUserState(snackbarMessage = null, callSupabaseSignOut = false)
+                        }
+                    }
+                    is SessionStatus.RefreshFailure -> {
+                        // Keep offline cached profile usable and lastAccount ready for quick sign-in if session expires
+                    }
+                    is SessionStatus.Initializing -> Unit
+                }
             }
         }
     }
@@ -225,27 +312,34 @@ class FlexViewModel(application: Application) : AndroidViewModel(application) {
         _uiState.update { it.copy(isSyncing = true) }
 
         val currentUser = _uiState.value.currentUser
-        val remoteProfiles = remote.fetchProfiles().getOrDefault(emptyList())
-        remoteProfiles.forEach { rp ->
-            val existing = cachedProfilesMap[rp.id]
-            // Preserve local avatar/banner/email/bio if remote column is blank
-            val merged = rp.copy(
-                avatarUriString = rp.avatarUriString ?: existing?.avatarUriString,
-                bannerUriString = rp.bannerUriString ?: existing?.bannerUriString,
-                email = rp.email ?: existing?.email,
-                phoneE164 = rp.phoneE164 ?: existing?.phoneE164,
-                phoneVerified = rp.phoneVerified || (existing?.phoneVerified == true && rp.phoneE164 == existing.phoneE164),
-                authProvider = existing?.authProvider ?: rp.authProvider
+        val ownRemoteProfile = remote.fetchOwnProfile().getOrNull()
+        if (ownRemoteProfile != null && ownRemoteProfile.id == currentUser?.id) {
+            val existing = cachedProfilesMap[ownRemoteProfile.id]
+            val merged = ownRemoteProfile.copy(
+                avatarUriString = ownRemoteProfile.avatarUriString ?: existing?.avatarUriString?.takeIf { it.startsWith("https://") },
+                bannerUriString = ownRemoteProfile.bannerUriString ?: existing?.bannerUriString?.takeIf { it.startsWith("https://") },
+                email = ownRemoteProfile.email ?: currentUser.email ?: existing?.email,
+                phoneE164 = ownRemoteProfile.phoneE164 ?: currentUser.phoneE164 ?: existing?.phoneE164,
+                phoneVerified = ownRemoteProfile.phoneVerified || (existing?.phoneVerified == true && ownRemoteProfile.phoneE164 == existing.phoneE164),
+                authProvider = currentUser.authProvider
             )
             cachedProfilesMap[merged.id] = merged
+            merged.email?.takeIf { it.isNotBlank() }?.let { email ->
+                prefsStore.saveLastAccount(
+                    LastAccountInfo(
+                        email = email,
+                        displayName = merged.displayName,
+                        handle = merged.handle,
+                        avatarUrl = FlexRemoteClient.sanitizeRemoteMediaUrl(merged.avatarUriString)
+                    )
+                )
+            }
         }
 
         val activeUserAfterProfiles = currentUser?.let { cu ->
             cachedProfilesMap[cu.id]?.copy(
                 email = cu.email ?: cachedProfilesMap[cu.id]?.email,
-                authProvider = cu.authProvider,
-                avatarUriString = cachedProfilesMap[cu.id]?.avatarUriString ?: cu.avatarUriString,
-                bannerUriString = cachedProfilesMap[cu.id]?.bannerUriString ?: cu.bannerUriString
+                authProvider = cu.authProvider
             ) ?: cu
         }
 
@@ -443,13 +537,88 @@ class FlexViewModel(application: Application) : AndroidViewModel(application) {
 
     fun dismissAuthSheet() {
         pendingPhoneChange = false
+        emailResendJob?.cancel()
         _uiState.update { it.copy(authPrompt = AuthPromptState(isVisible = false)) }
     }
 
     fun clearAuthFeedback() {
         _uiState.update {
-            it.copy(authPrompt = it.authPrompt.copy(errorMessage = null, statusMessage = null))
+            it.copy(
+                authPrompt = it.authPrompt.copy(
+                    errorMessage = null,
+                    statusMessage = null,
+                    promptLoginForExistingAccount = false,
+                    existingAccountIdentifier = null,
+                    isExistingAccountPhone = false
+                )
+            )
         }
+    }
+
+    fun clearUsernameSuggestions() {
+        _uiState.update {
+            it.copy(authPrompt = it.authPrompt.copy(usernameSuggestions = emptyList()))
+        }
+    }
+
+    fun takenHandlesExcluding(excludeUserId: String? = null): Set<String> =
+        _uiState.value.profiles
+            .filter { excludeUserId == null || it.id != excludeUserId }
+            .map { it.handle.trim().removePrefix("@").lowercase() }
+            .filter { it.isNotBlank() }
+            .toSet()
+
+    suspend fun suggestAvailableHandlesIfTaken(
+        rawHandle: String,
+        excludeUserId: String? = null
+    ): List<String> {
+        val clean = rawHandle.trim().removePrefix("@").lowercase().replace(Regex("[^a-z0-9_]"), "")
+        if (clean.length < 3) return emptyList()
+        val localTaken = takenHandlesExcluding(excludeUserId)
+        val isTaken = (clean in localTaken) ||
+            (ServiceConfig.isSupabaseConfigured && remote.isHandleTaken(clean, excludeUserId))
+        if (!isTaken) return emptyList()
+
+        val initialCandidates = generateUsernameSuggestions(clean, localTaken, maxSuggestions = 10)
+        val remoteTaken = if (ServiceConfig.isSupabaseConfigured) {
+            remote.findExistingHandles(initialCandidates, excludeUserId)
+        } else emptySet()
+        return generateUsernameSuggestions(clean, localTaken + remoteTaken, maxSuggestions = 4)
+    }
+
+    fun checkUsernameAvailabilityForSignUp(rawHandle: String) {
+        val clean = rawHandle.trim().removePrefix("@").lowercase().replace(Regex("[^a-z0-9_]"), "")
+        if (clean.length < 3) {
+            clearUsernameSuggestions()
+            return
+        }
+        viewModelScope.launch {
+            val suggestions = suggestAvailableHandlesIfTaken(clean, excludeUserId = null)
+            _uiState.update {
+                it.copy(
+                    authPrompt = it.authPrompt.copy(
+                        usernameSuggestions = suggestions
+                    )
+                )
+            }
+        }
+    }
+
+    private fun isEmailAlreadyRegisteredError(message: String?): Boolean {
+        val lower = message?.lowercase().orEmpty()
+        return "already registered" in lower ||
+            "already exists" in lower ||
+            "user_already_exists" in lower ||
+            "email address is already" in lower ||
+            "email already" in lower
+    }
+
+    private fun isPhoneAlreadyRegisteredError(message: String?): Boolean {
+        val lower = message?.lowercase().orEmpty()
+        return "already registered" in lower ||
+            "already exists" in lower ||
+            "phone_exists" in lower ||
+            "phone already" in lower
     }
 
     fun signInWithEmail(email: String, password: String) {
@@ -465,8 +634,9 @@ class FlexViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             setAuthLoading(true)
             if (ServiceConfig.isSupabaseConfigured) {
-                remote.signInWithEmail(cleanEmail, password).fold(
+                SupabaseAuthManager.signInWithEmail(cleanEmail, password).fold(
                     onSuccess = { session ->
+                        remote.restoreSession(session)
                         val name = session.displayName
                             ?: cleanEmail.substringBefore("@").replaceFirstChar { it.uppercase() }
                         val handle = name.lowercase().replace(Regex("[^a-z0-9_]"), "")
@@ -481,13 +651,28 @@ class FlexViewModel(application: Application) : AndroidViewModel(application) {
                             provider = AuthProvider.EMAIL
                         )
                     },
-                    onFailure = {
-                        setAuthError(
-                            FlexRemoteClient.sanitizeUserMessage(
-                                it.message,
-                                "Unable to sign in right now. Please try again."
+                    onFailure = { err ->
+                        val lower = err.message?.lowercase().orEmpty()
+                        if ("email not confirmed" in lower || "not verified" in lower) {
+                            _uiState.update {
+                                it.copy(
+                                    authPrompt = it.authPrompt.copy(
+                                        isLoading = false,
+                                        emailOtpSent = true,
+                                        pendingVerificationEmail = cleanEmail,
+                                        errorMessage = null,
+                                        statusMessage = "Please verify $cleanEmail with the code sent to your inbox, or tap Resend code."
+                                    )
+                                )
+                            }
+                        } else {
+                            setAuthError(
+                                FlexRemoteClient.sanitizeUserMessage(
+                                    err.message,
+                                    "Unable to sign in right now. Please check your email and password."
+                                )
                             )
-                        )
+                        }
                     }
                 )
             } else {
@@ -518,30 +703,410 @@ class FlexViewModel(application: Application) : AndroidViewModel(application) {
         }
         viewModelScope.launch {
             setAuthLoading(true)
+            val takenSuggestions = suggestAvailableHandlesIfTaken(cleanHandle, excludeUserId = null)
+            if (takenSuggestions.isNotEmpty()) {
+                _uiState.update {
+                    it.copy(
+                        authPrompt = it.authPrompt.copy(
+                            isLoading = false,
+                            usernameSuggestions = takenSuggestions,
+                            errorMessage = "@$cleanHandle is already taken. Try one of the suggestions above."
+                        )
+                    )
+                }
+                return@launch
+            }
             if (ServiceConfig.isSupabaseConfigured) {
-                remote.signUpWithEmail(cleanEmail, password, cleanName).fold(
-                    onSuccess = { session ->
-                        completeSignIn(
-                            userId = session.userId,
-                            displayName = cleanName,
-                            handle = cleanHandle,
-                            email = session.email ?: cleanEmail,
-                            phoneE164 = null,
-                            phoneVerified = false,
-                            provider = AuthProvider.EMAIL
-                        )
+                SupabaseAuthManager.signUpWithEmail(
+                    email = cleanEmail,
+                    password = password,
+                    displayName = cleanName,
+                    handle = cleanHandle
+                ).fold(
+                    onSuccess = { outcome ->
+                        when (outcome) {
+                            is EmailSignUpOutcome.SignedIn -> {
+                                remote.restoreSession(outcome.session)
+                                completeSignIn(
+                                    userId = outcome.session.userId,
+                                    displayName = cleanName,
+                                    handle = cleanHandle,
+                                    email = outcome.session.email ?: cleanEmail,
+                                    phoneE164 = null,
+                                    phoneVerified = false,
+                                    provider = AuthProvider.EMAIL
+                                )
+                            }
+                            is EmailSignUpOutcome.AlreadyRegistered -> {
+                                _uiState.update {
+                                    it.copy(
+                                        authPrompt = it.authPrompt.copy(
+                                            isLoading = false,
+                                            promptLoginForExistingAccount = true,
+                                            existingAccountIdentifier = outcome.email,
+                                            isExistingAccountPhone = false,
+                                            statusMessage = null,
+                                            errorMessage = "An account with ${outcome.email} already exists. Please log in instead."
+                                        )
+                                    )
+                                }
+                            }
+                            is EmailSignUpOutcome.NeedsVerification -> {
+                                _uiState.update {
+                                    it.copy(
+                                        authPrompt = it.authPrompt.copy(
+                                            isLoading = false,
+                                            emailOtpSent = true,
+                                            pendingVerificationEmail = outcome.email,
+                                            pendingVerificationName = cleanName,
+                                            pendingVerificationHandle = cleanHandle,
+                                            errorMessage = null,
+                                            statusMessage = "We sent a verification code to ${outcome.email}. Enter it below."
+                                        )
+                                    )
+                                }
+                                startEmailResendCooldown()
+                            }
+                        }
                     },
-                    onFailure = {
-                        setAuthError(
-                            FlexRemoteClient.sanitizeUserMessage(
-                                it.message,
-                                "Could not create your account. Please try again."
+                    onFailure = { err ->
+                        if (isEmailAlreadyRegisteredError(err.message)) {
+                            _uiState.update {
+                                it.copy(
+                                    authPrompt = it.authPrompt.copy(
+                                        isLoading = false,
+                                        promptLoginForExistingAccount = true,
+                                        existingAccountIdentifier = cleanEmail,
+                                        isExistingAccountPhone = false,
+                                        statusMessage = null,
+                                        errorMessage = "An account with $cleanEmail already exists. Please log in instead."
+                                    )
+                                )
+                            }
+                        } else {
+                            setAuthError(
+                                FlexRemoteClient.sanitizeUserMessage(
+                                    err.message,
+                                    "Could not create your account. Please try again."
+                                )
                             )
-                        )
+                        }
                     }
                 )
             } else {
                 setAuthError("Sign-up is temporarily unavailable. Please try again shortly.")
+            }
+        }
+    }
+
+    fun verifyEmailSignupCode(codeInput: String) {
+        val code = codeInput.trim().filter { it.isDigit() }
+        val prompt = _uiState.value.authPrompt
+        val targetEmail = prompt.pendingVerificationEmail?.trim()
+        if (targetEmail.isNullOrBlank()) {
+            setAuthError("Enter your email and create your account first.")
+            return
+        }
+        if (code.length < 6 || code.length > 8) {
+            setAuthError("Enter the verification code sent to your email.")
+            return
+        }
+        viewModelScope.launch {
+            setAuthLoading(true)
+            SupabaseAuthManager.verifyEmailSignupOtp(targetEmail, code).fold(
+                onSuccess = { session ->
+                    emailResendJob?.cancel()
+                    remote.restoreSession(session)
+                    val displayName = prompt.pendingVerificationName?.takeIf { it.isNotBlank() }
+                        ?: session.displayName
+                        ?: targetEmail.substringBefore("@").replaceFirstChar { it.uppercase() }
+                    val handle = prompt.pendingVerificationHandle?.takeIf { it.isNotBlank() }
+                        ?: displayName.lowercase().replace(Regex("[^a-z0-9_]"), "")
+                            .ifBlank { "flex_${session.userId.takeLast(4)}" }
+                    completeSignIn(
+                        userId = session.userId,
+                        displayName = displayName,
+                        handle = handle,
+                        email = session.email ?: targetEmail,
+                        phoneE164 = session.phone,
+                        phoneVerified = session.phoneVerified,
+                        provider = AuthProvider.EMAIL
+                    )
+                },
+                onFailure = { err ->
+                    setAuthError(
+                        FlexRemoteClient.sanitizeUserMessage(
+                            err.message,
+                            "Invalid or expired verification code. Please check your email and try again."
+                        )
+                    )
+                }
+            )
+        }
+    }
+
+    fun resendEmailVerificationCode() {
+        val prompt = _uiState.value.authPrompt
+        val targetEmail = prompt.pendingVerificationEmail?.trim()
+        if (targetEmail.isNullOrBlank()) {
+            setAuthError("Enter your email address first.")
+            return
+        }
+        if (prompt.emailResendCooldownSeconds > 0 || prompt.isLoading) return
+        viewModelScope.launch {
+            _uiState.update {
+                it.copy(
+                    authPrompt = it.authPrompt.copy(
+                        isLoading = true,
+                        errorMessage = null,
+                        statusMessage = null
+                    )
+                )
+            }
+            SupabaseAuthManager.resendEmailSignupOtp(targetEmail).fold(
+                onSuccess = {
+                    _uiState.update {
+                        it.copy(
+                            authPrompt = it.authPrompt.copy(
+                                isLoading = false,
+                                errorMessage = null,
+                                statusMessage = "A new verification code was sent to $targetEmail."
+                            )
+                        )
+                    }
+                    startEmailResendCooldown()
+                },
+                onFailure = { err ->
+                    setAuthError(
+                        FlexRemoteClient.sanitizeUserMessage(
+                            err.message,
+                            "Could not resend the code right now. Please wait a moment and try again."
+                        )
+                    )
+                }
+            )
+        }
+    }
+
+    fun resetEmailVerification() {
+        emailResendJob?.cancel()
+        _uiState.update {
+            it.copy(
+                authPrompt = it.authPrompt.copy(
+                    emailOtpSent = false,
+                    pendingVerificationEmail = null,
+                    pendingVerificationName = null,
+                    pendingVerificationHandle = null,
+                    emailResendCooldownSeconds = 0,
+                    isLoading = false,
+                    errorMessage = null,
+                    statusMessage = null
+                )
+            )
+        }
+    }
+
+    fun openForgotPassword() {
+        emailResendJob?.cancel()
+        _uiState.update {
+            it.copy(
+                authPrompt = it.authPrompt.copy(
+                    isForgotPasswordMode = true,
+                    forgotPasswordEmailSent = false,
+                    isResetPasswordMode = false,
+                    emailOtpSent = false,
+                    emailResendCooldownSeconds = 0,
+                    isLoading = false,
+                    errorMessage = null,
+                    statusMessage = null
+                )
+            )
+        }
+    }
+
+    fun sendPasswordResetEmail(email: String) {
+        val cleanEmail = email.trim()
+        if (!Patterns.EMAIL_ADDRESS.matcher(cleanEmail).matches()) {
+            setAuthError("Please enter a valid email address.")
+            return
+        }
+        val prompt = _uiState.value.authPrompt
+        if (prompt.forgotPasswordEmailSent && prompt.emailResendCooldownSeconds > 0) return
+        viewModelScope.launch {
+            _uiState.update {
+                it.copy(
+                    authPrompt = it.authPrompt.copy(
+                        isLoading = true,
+                        errorMessage = null,
+                        statusMessage = null
+                    )
+                )
+            }
+            if (!ServiceConfig.isSupabaseConfigured) {
+                setAuthError("Password reset is temporarily unavailable. Please try again shortly.")
+                return@launch
+            }
+            SupabaseAuthManager.sendPasswordResetEmail(cleanEmail).fold(
+                onSuccess = {
+                    _uiState.update {
+                        it.copy(
+                            authPrompt = it.authPrompt.copy(
+                                isLoading = false,
+                                isForgotPasswordMode = true,
+                                forgotPasswordEmailSent = true,
+                                pendingResetEmail = cleanEmail,
+                                errorMessage = null,
+                                statusMessage = "Reset email sent to $cleanEmail. Open the link or enter the code."
+                            )
+                        )
+                    }
+                    startEmailResendCooldown()
+                },
+                onFailure = { err ->
+                    setAuthError(
+                        FlexRemoteClient.sanitizeUserMessage(
+                            err.message,
+                            "Could not send the reset email right now. Please try again."
+                        )
+                    )
+                }
+            )
+        }
+    }
+
+    fun verifyPasswordRecoveryCode(email: String, codeInput: String) {
+        val cleanEmail = email.trim().ifBlank { _uiState.value.authPrompt.pendingResetEmail.orEmpty() }
+        val code = codeInput.trim().filter { it.isDigit() }
+        if (!Patterns.EMAIL_ADDRESS.matcher(cleanEmail).matches()) {
+            setAuthError("Please enter your account email address.")
+            return
+        }
+        if (code.length < 6 || code.length > 8) {
+            setAuthError("Enter the recovery code sent to your email.")
+            return
+        }
+        viewModelScope.launch {
+            setAuthLoading(true)
+            SupabaseAuthManager.verifyRecoveryOtp(cleanEmail, code).fold(
+                onSuccess = { session ->
+                    emailResendJob?.cancel()
+                    remote.restoreSession(session)
+                    _uiState.update {
+                        it.copy(
+                            authPrompt = it.authPrompt.copy(
+                                isLoading = false,
+                                isForgotPasswordMode = false,
+                                forgotPasswordEmailSent = false,
+                                isResetPasswordMode = true,
+                                recoveryAccessToken = session.accessToken,
+                                emailResendCooldownSeconds = 0,
+                                errorMessage = null,
+                                statusMessage = "Code verified. Choose a new password."
+                            )
+                        )
+                    }
+                },
+                onFailure = { err ->
+                    setAuthError(
+                        FlexRemoteClient.sanitizeUserMessage(
+                            err.message,
+                            "Invalid or expired recovery code. Please check your email and try again."
+                        )
+                    )
+                }
+            )
+        }
+    }
+
+    fun updatePasswordAfterRecovery(newPassword: String, confirmPassword: String) {
+        if (newPassword.length < 8) {
+            setAuthError("Use a strong password (at least 8 characters).")
+            return
+        }
+        if (newPassword != confirmPassword) {
+            setAuthError("Passwords do not match.")
+            return
+        }
+        viewModelScope.launch {
+            setAuthLoading(true)
+            SupabaseAuthManager.updatePassword(newPassword).fold(
+                onSuccess = { session ->
+                    emailResendJob?.cancel()
+                    if (session != null) {
+                        remote.restoreSession(session)
+                        val displayName = session.displayName
+                            ?: session.email?.substringBefore("@")?.replaceFirstChar { it.uppercase() }
+                            ?: "Flex Member"
+                        val handle = displayName.lowercase().replace(Regex("[^a-z0-9_]"), "")
+                            .ifBlank { "flex_${session.userId.takeLast(4)}" }
+                        completeSignIn(
+                            userId = session.userId,
+                            displayName = displayName,
+                            handle = handle,
+                            email = session.email,
+                            phoneE164 = session.phone,
+                            phoneVerified = session.phoneVerified,
+                            provider = AuthProvider.EMAIL
+                        )
+                        _uiState.update { it.copy(snackbarMessage = "Password updated! You're signed in.") }
+                    } else {
+                        _uiState.update {
+                            it.copy(
+                                authPrompt = it.authPrompt.copy(
+                                    isLoading = false,
+                                    isResetPasswordMode = false,
+                                    isForgotPasswordMode = false,
+                                    forgotPasswordEmailSent = false,
+                                    recoveryAccessToken = null,
+                                    errorMessage = null,
+                                    statusMessage = "Password updated! You can now log in."
+                                )
+                            )
+                        }
+                    }
+                },
+                onFailure = { err ->
+                    setAuthError(
+                        FlexRemoteClient.sanitizeUserMessage(
+                            err.message,
+                            "Could not update your password right now. Please request a new reset link."
+                        )
+                    )
+                }
+            )
+        }
+    }
+
+    fun resetPasswordFlow() {
+        emailResendJob?.cancel()
+        _uiState.update {
+            it.copy(
+                authPrompt = it.authPrompt.copy(
+                    isForgotPasswordMode = false,
+                    forgotPasswordEmailSent = false,
+                    pendingResetEmail = null,
+                    isResetPasswordMode = false,
+                    recoveryAccessToken = null,
+                    emailResendCooldownSeconds = 0,
+                    isLoading = false,
+                    errorMessage = null,
+                    statusMessage = null
+                )
+            )
+        }
+    }
+
+    private fun startEmailResendCooldown(seconds: Int = 60) {
+        emailResendJob?.cancel()
+        emailResendJob = viewModelScope.launch {
+            var remaining = seconds
+            while (remaining >= 0) {
+                _uiState.update {
+                    it.copy(authPrompt = it.authPrompt.copy(emailResendCooldownSeconds = remaining))
+                }
+                if (remaining == 0) break
+                delay(1_000L)
+                remaining--
             }
         }
     }
@@ -613,7 +1178,7 @@ class FlexViewModel(application: Application) : AndroidViewModel(application) {
         )
     }
 
-    fun sendSignInPhoneOtp(phoneInput: String) {
+    fun sendSignInPhoneOtp(phoneInput: String, isSignUpAttempt: Boolean = false) {
         val e164 = normalizePhoneE164(phoneInput)
         if (e164 == null) {
             setAuthError("Enter your phone number with country code, e.g. +254 712 345 678.")
@@ -625,13 +1190,35 @@ class FlexViewModel(application: Application) : AndroidViewModel(application) {
                     authPrompt = it.authPrompt.copy(
                         isLoading = true,
                         errorMessage = null,
-                        statusMessage = null
+                        statusMessage = null,
+                        promptLoginForExistingAccount = false,
+                        existingAccountIdentifier = null,
+                        isExistingAccountPhone = false
                     )
                 )
             }
             if (!ServiceConfig.isSupabaseConfigured && !ServiceConfig.isTwilioConfigured) {
                 setAuthError("Phone sign-in is temporarily unavailable. Try email or Google.")
                 return@launch
+            }
+            if (isSignUpAttempt && ServiceConfig.isSupabaseConfigured) {
+                val phoneExists = remote.isPhoneRegistered(e164)
+                if (phoneExists) {
+                    _uiState.update {
+                        it.copy(
+                            authPrompt = it.authPrompt.copy(
+                                isLoading = false,
+                                otpSent = false,
+                                promptLoginForExistingAccount = true,
+                                existingAccountIdentifier = e164,
+                                isExistingAccountPhone = true,
+                                statusMessage = null,
+                                errorMessage = "An account with $e164 is already registered. Please log in instead."
+                            )
+                        )
+                    }
+                    return@launch
+                }
             }
             remote.sendPhoneOtp(e164, isSignedIn = false).fold(
                 onSuccess = { outcome ->
@@ -655,6 +1242,22 @@ class FlexViewModel(application: Application) : AndroidViewModel(application) {
                     }
                 },
                 onFailure = { err ->
+                    if (isPhoneAlreadyRegisteredError(err.message)) {
+                        _uiState.update {
+                            it.copy(
+                                authPrompt = it.authPrompt.copy(
+                                    isLoading = false,
+                                    otpSent = false,
+                                    promptLoginForExistingAccount = true,
+                                    existingAccountIdentifier = e164,
+                                    isExistingAccountPhone = true,
+                                    statusMessage = null,
+                                    errorMessage = "An account with $e164 is already registered. Please log in instead."
+                                )
+                            )
+                        }
+                        return@fold
+                    }
                     // Still allow PIN entry in case the SMS arrived despite a network hiccup
                     _uiState.update {
                         it.copy(
@@ -1036,7 +1639,9 @@ class FlexViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun handleOAuthCallback(uri: Uri) {
-        if (uri.scheme != "com.aistudio.flexsocial.qxvktr" || uri.host != "login-callback") return
+        val isOAuthCallback = uri.scheme == SupabaseAuthManager.REDIRECT_SCHEME && uri.host == SupabaseAuthManager.REDIRECT_HOST
+        val isResetPasswordLink = uri.scheme == SupabaseAuthManager.RESET_PASSWORD_SCHEME && uri.host == SupabaseAuthManager.RESET_PASSWORD_HOST
+        if (!isOAuthCallback && !isResetPasswordLink) return
         val fragment = uri.fragment.orEmpty()
         val params = fragment.split("&").mapNotNull { part ->
             val idx = part.indexOf('=')
@@ -1052,17 +1657,143 @@ class FlexViewModel(application: Application) : AndroidViewModel(application) {
                         isLoading = false,
                         errorMessage = FlexRemoteClient.sanitizeUserMessage(
                             errorDesc,
-                            "Sign-in was cancelled or could not be completed."
+                            "Link expired or could not be verified. Please try again."
                         )
                     )
                 )
             }
             return
         }
+
+        val rawLinkType = (params["type"] ?: uri.getQueryParameter("type")).orEmpty().lowercase()
+        val linkType = if (isResetPasswordLink) "recovery" else rawLinkType
+        val pkceCode = uri.getQueryParameter("code") ?: params["code"]
+
+        if (!pkceCode.isNullOrBlank()) {
+            viewModelScope.launch {
+                setAuthLoading(true)
+                SupabaseAuthManager.exchangeCodeForSession(pkceCode).fold(
+                    onSuccess = { session ->
+                        emailResendJob?.cancel()
+                        remote.restoreSession(session)
+                        if (linkType == "recovery") {
+                            _uiState.update {
+                                it.copy(
+                                    currentUser = null,
+                                    authPrompt = it.authPrompt.copy(
+                                        isVisible = true,
+                                        isLoading = false,
+                                        emailOtpSent = false,
+                                        isForgotPasswordMode = false,
+                                        forgotPasswordEmailSent = false,
+                                        isResetPasswordMode = true,
+                                        recoveryAccessToken = session.accessToken,
+                                        errorMessage = null,
+                                        statusMessage = "Link verified! Set your new password below."
+                                    )
+                                )
+                            }
+                        } else {
+                            val displayName = session.displayName
+                                ?: session.email?.substringBefore("@")?.replaceFirstChar { it.uppercase() }
+                                ?: "Flex Member"
+                            val handle = displayName.lowercase().replace(Regex("[^a-z0-9_]"), "")
+                                .ifBlank { "flex_${session.userId.takeLast(4)}" }
+                            completeSignIn(
+                                userId = session.userId,
+                                displayName = displayName,
+                                handle = handle,
+                                email = session.email,
+                                phoneE164 = session.phone,
+                                phoneVerified = session.phoneVerified,
+                                provider = detectProvider(session.provider)
+                            )
+                            if (linkType == "signup") {
+                                _uiState.update { it.copy(snackbarMessage = "Email confirmed! Welcome to Flex.") }
+                            }
+                        }
+                    },
+                    onFailure = { err ->
+                        val msg = FlexRemoteClient.sanitizeUserMessage(
+                            err.message,
+                            "This email link is invalid or expired. Please request a new one."
+                        )
+                        _uiState.update { state ->
+                            state.copy(
+                                authPrompt = state.authPrompt.copy(
+                                    isVisible = true,
+                                    isLoading = false,
+                                    errorMessage = msg
+                                )
+                            )
+                        }
+                    }
+                )
+            }
+            return
+        }
+
         val accessToken = params["access_token"] ?: uri.getQueryParameter("access_token")
+        val refreshToken = params["refresh_token"] ?: uri.getQueryParameter("refresh_token").orEmpty()
         if (accessToken.isNullOrBlank()) return
         viewModelScope.launch {
             setAuthLoading(true)
+            if (linkType == "recovery") {
+                // Establish the PASSWORD_RECOVERY session inside supabase-kt so updateUser works reliably
+                SupabaseAuthManager.importRecoveryAccessToken(accessToken, refreshToken).fold(
+                    onSuccess = {
+                        _uiState.update {
+                            it.copy(
+                                currentUser = null,
+                                authPrompt = it.authPrompt.copy(
+                                    isVisible = true,
+                                    isLoading = false,
+                                    emailOtpSent = false,
+                                    isForgotPasswordMode = false,
+                                    forgotPasswordEmailSent = false,
+                                    isResetPasswordMode = true,
+                                    recoveryAccessToken = accessToken,
+                                    errorMessage = null,
+                                    statusMessage = "Link verified! Set your new password below."
+                                )
+                            )
+                        }
+                    },
+                    onFailure = {
+                        // Fallback verification via REST if token import failed
+                        remote.fetchCurrentUser(accessToken).fold(
+                            onSuccess = {
+                                _uiState.update {
+                                    it.copy(
+                                        currentUser = null,
+                                        authPrompt = it.authPrompt.copy(
+                                            isVisible = true,
+                                            isLoading = false,
+                                            emailOtpSent = false,
+                                            isForgotPasswordMode = false,
+                                            forgotPasswordEmailSent = false,
+                                            isResetPasswordMode = true,
+                                            recoveryAccessToken = accessToken,
+                                            errorMessage = null,
+                                            statusMessage = "Link verified! Set your new password below."
+                                        )
+                                    )
+                                }
+                            },
+                            onFailure = { err ->
+                                setAuthError(
+                                    FlexRemoteClient.sanitizeUserMessage(
+                                        err.message,
+                                        "This reset link is invalid or expired. Please request a new one."
+                                    )
+                                )
+                            }
+                        )
+                    }
+                )
+                return@launch
+            }
+
             remote.fetchCurrentUser(accessToken).fold(
                 onSuccess = { session ->
                     val detectedProvider = detectProvider(session.provider)
@@ -1080,6 +1811,9 @@ class FlexViewModel(application: Application) : AndroidViewModel(application) {
                         phoneVerified = session.phoneVerified,
                         provider = detectedProvider
                     )
+                    if (linkType == "signup") {
+                        _uiState.update { it.copy(snackbarMessage = "Email confirmed! Welcome to Flex.") }
+                    }
                 },
                 onFailure = {
                     val msg = FlexRemoteClient.sanitizeUserMessage(
@@ -1104,17 +1838,41 @@ class FlexViewModel(application: Application) : AndroidViewModel(application) {
         resetPhoneLinkStep()
     }
 
+    private fun clearLocalUserState(snackbarMessage: String?, callSupabaseSignOut: Boolean) {
+        val lastAccount = _uiState.value.authPrompt.lastAccount
+        emailResendJob?.cancel()
+        savedAvatarUri = null
+        savedBannerUri = null
+        activeUserIdForPrefs = null
+        pendingPhoneChange = false
+        remote.signOut()
+        _uiState.update { state ->
+            state.copy(
+                currentUser = null,
+                likedPostIds = emptySet(),
+                repostedPostIds = emptySet(),
+                bookmarkedPostIds = emptySet(),
+                blockedUsers = emptyList(),
+                reports = emptyList(),
+                quoteTargetPost = null,
+                phoneLink = PhoneLinkState(),
+                authPrompt = AuthPromptState(lastAccount = lastAccount),
+                snackbarMessage = snackbarMessage
+            )
+        }
+        viewModelScope.launch {
+            if (callSupabaseSignOut) {
+                SupabaseAuthManager.signOut()
+            }
+            cacheStore.saveSession(null)
+            prefsStore.clearProfileMedia()
+        }
+    }
+
     fun signOut() {
         // Save current profile/posts/engagement cache BEFORE clearing active session
         persistAllToCache()
-        remote.signOut()
-        viewModelScope.launch { cacheStore.saveSession(null) }
-        _uiState.update {
-            it.copy(
-                currentUser = null,
-                snackbarMessage = "Signed out of Flex"
-            )
-        }
+        clearLocalUserState(snackbarMessage = "Signed out of Flex", callSupabaseSignOut = true)
     }
 
     private fun completeSignIn(
@@ -1142,13 +1900,25 @@ class FlexViewModel(application: Application) : AndroidViewModel(application) {
             phoneVerified = (cached?.phoneVerified == true) || phoneVerified,
             isVerified = (cached?.isVerified == true) || phoneVerified,
             authProvider = provider,
-            avatarUriString = cached?.avatarUriString ?: savedAvatarUri,
-            bannerUriString = cached?.bannerUriString ?: savedBannerUri
+            avatarUriString = cached?.avatarUriString?.takeIf { it.startsWith("https://") },
+            bannerUriString = cached?.bannerUriString?.takeIf { it.startsWith("https://") }
         )
         cachedProfilesMap[userId] = profile
 
+        val lastAccountInfo = profile.email?.takeIf { it.isNotBlank() }?.let { safeEmail ->
+            LastAccountInfo(
+                email = safeEmail,
+                displayName = profile.displayName,
+                handle = profile.handle,
+                avatarUrl = FlexRemoteClient.sanitizeRemoteMediaUrl(profile.avatarUriString)
+            )
+        }
+
         viewModelScope.launch {
             cacheStore.saveSession(remote.session)
+            if (lastAccountInfo != null) {
+                prefsStore.saveLastAccount(lastAccountInfo)
+            }
             val engagement = cacheStore.loadEngagement(userId)
             _uiState.update { state ->
                 val mergedProfiles = mergeProfiles(cachedProfilesMap.values.toList(), state.profiles, profile)
@@ -1161,12 +1931,17 @@ class FlexViewModel(application: Application) : AndroidViewModel(application) {
                     followingUserIds = if (engagement.followingUserIds.isNotEmpty()) engagement.followingUserIds else state.followingUserIds,
                     blockedUsers = engagement.blockedUsers,
                     reports = engagement.reports,
-                    authPrompt = AuthPromptState(isVisible = false),
+                    authPrompt = AuthPromptState(isVisible = false, lastAccount = lastAccountInfo ?: state.authPrompt.lastAccount),
                     snackbarMessage = "Welcome to Flex, ${profile.displayName}"
                 )
             }
             if (ServiceConfig.isSupabaseConfigured) {
-                remote.upsertProfile(profile)
+                // Only seed a remote profile row if one does not already exist, so logging back in
+                // never overwrites saved bio, website, avatar, or social links.
+                val existingRemote = remote.fetchOwnProfile().getOrNull()
+                if (existingRemote == null) {
+                    remote.upsertProfile(profile)
+                }
                 syncFromRemote()
             } else {
                 persistAllToCache()
@@ -1550,7 +2325,7 @@ class FlexViewModel(application: Application) : AndroidViewModel(application) {
                     if (saved != null) {
                         val bytes = runCatching { File(saved.path).readBytes() }.getOrNull()
                         if (bytes != null) {
-                            uploadedMediaUrl = remote.uploadProfileImage("post-media", bytes, saved.contentType).getOrNull()
+                            uploadedMediaUrl = remote.uploadMediaToBucket("posts", bytes, saved.contentType).getOrNull()
                         }
                     }
                 }
@@ -1659,30 +2434,76 @@ class FlexViewModel(application: Application) : AndroidViewModel(application) {
         persistAllToCache()
 
         viewModelScope.launch {
-            if (ServiceConfig.isSupabaseConfigured) {
-                remote.upsertProfile(user)
-                var uploadedFirstUrl: String? = null
-                if (firstPhoto != null) {
-                    val saved = copyPickedImageToInternal(Uri.parse(firstPhoto), prefix = "post", maxDimension = 1280)
-                    if (saved != null) {
-                        val bytes = runCatching { File(saved.path).readBytes() }.getOrNull()
-                        if (bytes != null) {
-                            uploadedFirstUrl = remote.uploadProfileImage("post-media", bytes, saved.contentType).getOrNull()
+            if (!ServiceConfig.isSupabaseConfigured) return@launch
+            remote.upsertProfile(user)
+
+            var uploadedMediaUrl: String? = null
+            var uploadedVideoUrl: String? = null
+
+            if (videoUri != null) {
+                val savedVideo = copyPickedVideoToInternal(videoUri)
+                if (savedVideo == null) {
+                    showSnackbar("Could not prepare video for upload (max 50 MB). Try a shorter or smaller clip.")
+                    return@launch
+                }
+                val videoFile = File(savedVideo.path)
+                val uploadResult = remote.uploadMediaFileToBucket("videos", videoFile, savedVideo.contentType)
+                withContext(Dispatchers.IO) { runCatching { videoFile.delete() } }
+                uploadResult.fold(
+                    onSuccess = { url ->
+                        uploadedVideoUrl = url
+                        uploadedMediaUrl = url
+                    },
+                    onFailure = { err ->
+                        showSnackbar(
+                            FlexRemoteClient.sanitizeUserMessage(
+                                err.message,
+                                "Video upload failed. Please check your connection and try again."
+                            )
+                        )
+                        return@launch
+                    }
+                )
+            } else if (firstPhoto != null) {
+                val saved = copyPickedImageToInternal(Uri.parse(firstPhoto), prefix = "post", maxDimension = 1280)
+                if (saved != null) {
+                    val bytes = withContext(Dispatchers.IO) { runCatching { File(saved.path).readBytes() }.getOrNull() }
+                    if (bytes != null) {
+                        remote.uploadMediaToBucket("posts", bytes, saved.contentType).onSuccess { url ->
+                            uploadedMediaUrl = url
                         }
                     }
                 }
-                val createdId = remote.insertPost(newPost.content, newPost.topic, null, uploadedFirstUrl).getOrNull()
-                if (!createdId.isNullOrBlank()) {
-                    _uiState.update { state ->
-                        state.copy(
-                            posts = state.posts.map { p ->
-                                if (p.id == postId) p.copy(id = createdId, mediaUriString = uploadedFirstUrl ?: p.mediaUriString) else p
-                            }
-                        )
-                    }
-                    persistAllToCache()
-                }
             }
+
+            remote.insertPost(newPost.content, newPost.topic, null, uploadedMediaUrl).fold(
+                onSuccess = { createdId ->
+                    if (!createdId.isNullOrBlank()) {
+                        _uiState.update { state ->
+                            state.copy(
+                                posts = state.posts.map { p ->
+                                    if (p.id == postId) {
+                                        p.copy(
+                                            id = createdId,
+                                            mediaUriString = if (uploadedVideoUrl != null) null else (uploadedMediaUrl ?: p.mediaUriString),
+                                            videoUriString = uploadedVideoUrl ?: p.videoUriString
+                                        )
+                                    } else p
+                                }
+                            )
+                        }
+                        persistAllToCache()
+                    }
+                },
+                onFailure = { err ->
+                    showSnackbar(
+                        FlexRemoteClient.sanitizeUserMessage(
+                            err.message,
+                            "Could not save your post to the server. Please try again."
+                        )
+                    )
+                }
+            )
         }
         return true
     }
@@ -1694,7 +2515,25 @@ class FlexViewModel(application: Application) : AndroidViewModel(application) {
         if (clean.isBlank()) nextLinks.remove(platform) else nextLinks[platform] = clean
         val updated = current.copy(socialLinks = nextLinks)
         applyUserUpdate(updated)
-        showSnackbar(if (clean.isBlank()) "${platform.label} link removed" else "${platform.label} link saved")
+        if (ServiceConfig.isSupabaseConfigured && remote.session != null) {
+            viewModelScope.launch {
+                remote.saveSocialLinks(nextLinks).fold(
+                    onSuccess = {
+                        showSnackbar(if (clean.isBlank()) "${platform.label} link removed" else "${platform.label} link saved")
+                    },
+                    onFailure = { err ->
+                        showSnackbar(
+                            FlexRemoteClient.sanitizeUserMessage(
+                                err.message,
+                                "Saved locally, but could not sync ${platform.label} link to your account."
+                            )
+                        )
+                    }
+                )
+            }
+        } else {
+            showSnackbar(if (clean.isBlank()) "${platform.label} link removed" else "${platform.label} link saved")
+        }
     }
 
     fun openStoryViewer(authorId: String) {
@@ -1755,6 +2594,37 @@ class FlexViewModel(application: Application) : AndroidViewModel(application) {
             )
         }
         persistAllToCache()
+
+        if (ServiceConfig.isSupabaseConfigured) {
+            viewModelScope.launch {
+                var uploadedStoryUrl: String? = null
+                if (mediaUri != null) {
+                    val saved = copyPickedImageToInternal(mediaUri, prefix = "story", maxDimension = 1280)
+                    if (saved != null) {
+                        val bytes = withContext(Dispatchers.IO) { runCatching { File(saved.path).readBytes() }.getOrNull() }
+                        if (bytes != null) {
+                            uploadedStoryUrl = remote.uploadMediaToBucket("stories", bytes, saved.contentType).getOrNull()
+                        }
+                    }
+                }
+                val remoteStoryId = remote.insertStory(newStory.caption, uploadedStoryUrl, backgroundColorIndex).getOrNull()
+                if (uploadedStoryUrl != null || !remoteStoryId.isNullOrBlank()) {
+                    _uiState.update { state ->
+                        state.copy(
+                            stories = state.stories.map { st ->
+                                if (st.id == newStory.id) {
+                                    st.copy(
+                                        id = remoteStoryId ?: st.id,
+                                        mediaUriString = uploadedStoryUrl ?: st.mediaUriString
+                                    )
+                                } else st
+                            }
+                        )
+                    }
+                    persistAllToCache()
+                }
+            }
+        }
         return true
     }
 
@@ -2044,6 +2914,15 @@ class FlexViewModel(application: Application) : AndroidViewModel(application) {
             EditProfileField.USERNAME -> {
                 val clean = value.trim().removePrefix("@").lowercase().replace(Regex("[^a-z0-9_]"), "")
                 if (clean.length < 3) return "Username must be at least 3 letters, numbers, or underscores."
+                val taken = takenHandlesExcluding(current.id)
+                if (clean != current.handle.lowercase() && clean in taken) {
+                    val suggestions = generateUsernameSuggestions(clean, taken, maxSuggestions = 3)
+                    return if (suggestions.isNotEmpty()) {
+                        "@$clean is already taken. Try ${suggestions.joinToString(", ") { "@$it" }}."
+                    } else {
+                        "@$clean is already taken. Please choose another username."
+                    }
+                }
                 current.copy(handle = clean)
             }
             EditProfileField.BIO -> {
@@ -2300,6 +3179,46 @@ class FlexViewModel(application: Application) : AndroidViewModel(application) {
             } ?: return@runCatching null
             if (dest.length() == 0L) null else SavedMediaFile(dest.absolutePath, contentType)
         }.getOrNull()
+    }
+
+    private suspend fun copyPickedVideoToInternal(uri: Uri): SavedMediaFile? = withContext(Dispatchers.IO) {
+        val context = getApplication<Application>()
+        val resolver = context.contentResolver
+        val dir = File(context.filesDir, "video_uploads").apply { mkdirs() }
+        val rawMime = resolver.getType(uri)?.takeIf { it.startsWith("video/", ignoreCase = true) } ?: "video/mp4"
+        val ext = when {
+            rawMime.contains("quicktime", ignoreCase = true) -> "mov"
+            rawMime.contains("webm", ignoreCase = true) -> "webm"
+            rawMime.contains("3gpp", ignoreCase = true) -> "3gp"
+            rawMime.contains("matroska", ignoreCase = true) -> "mkv"
+            else -> "mp4"
+        }
+        val maxBytes = 50L * 1024L * 1024L
+        val dest = File(dir, "video_${System.currentTimeMillis()}_${UUID.randomUUID().toString().take(6)}.$ext")
+        runCatching {
+            var total = 0L
+            resolver.openInputStream(uri)?.use { input ->
+                FileOutputStream(dest).use { output ->
+                    val buffer = ByteArray(64 * 1024)
+                    while (true) {
+                        val read = input.read(buffer)
+                        if (read <= 0) break
+                        total += read
+                        if (total > maxBytes) {
+                            dest.delete()
+                            return@runCatching null
+                        }
+                        output.write(buffer, 0, read)
+                    }
+                }
+            } ?: return@runCatching null
+            if (total == 0L) {
+                dest.delete()
+                null
+            } else {
+                SavedMediaFile(dest.absolutePath, rawMime)
+            }
+        }.onFailure { dest.delete() }.getOrNull()
     }
 
     fun removeVerificationStatus() {

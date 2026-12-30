@@ -27,6 +27,7 @@ create table if not exists public.profiles (
   reply_visibility text not null default 'everyone'
     check (reply_visibility in ('everyone', 'following', 'mentioned')),
   mailchimp_opted_in boolean not null default false,
+  social_links jsonb not null default '{}'::jsonb,
   created_at timestamptz not null default now(),
   updated_at timestamptz not null default now()
 );
@@ -39,6 +40,7 @@ alter table public.profiles add column if not exists is_verified boolean not nul
 alter table public.profiles add column if not exists phone_verified boolean not null default false;
 alter table public.profiles add column if not exists phone_e164 text;
 alter table public.profiles add column if not exists mailchimp_opted_in boolean not null default false;
+alter table public.profiles add column if not exists social_links jsonb not null default '{}'::jsonb;
 alter table public.profiles add column if not exists updated_at timestamptz not null default now();
 
 -- 2. Posts / Threads (with denormalized live counters updated by triggers)

@@ -64,7 +64,7 @@ data class PrivacySettings(
 )
 
 data class AppPreferences(
-    val appearanceMode: AppearanceMode = AppearanceMode.SYSTEM,
+    val appearanceMode: AppearanceMode = AppearanceMode.LIGHT,
     val compactDensity: Boolean = false,
     val autoPlayMedia: Boolean = true,
     val mailchimpOptedIn: Boolean = false
@@ -295,16 +295,65 @@ data class Conversation(
     val isPeerTyping: Boolean = false
 )
 
+data class LastAccountInfo(
+    val email: String,
+    val displayName: String,
+    val handle: String,
+    val avatarUrl: String? = null
+)
+
 data class AuthPromptState(
     val isVisible: Boolean = false,
     val reasonMessage: String = "Sign in to join the conversation on Flex.",
     val initialTab: AuthSheetTab = AuthSheetTab.SIGN_IN,
     val pendingOtpPhone: String? = null,
     val otpSent: Boolean = false,
+    val emailOtpSent: Boolean = false,
+    val pendingVerificationEmail: String? = null,
+    val pendingVerificationName: String? = null,
+    val pendingVerificationHandle: String? = null,
+    val emailResendCooldownSeconds: Int = 0,
+    val isForgotPasswordMode: Boolean = false,
+    val forgotPasswordEmailSent: Boolean = false,
+    val pendingResetEmail: String? = null,
+    val isResetPasswordMode: Boolean = false,
+    val recoveryAccessToken: String? = null,
+    val lastAccount: LastAccountInfo? = null,
     val isLoading: Boolean = false,
     val errorMessage: String? = null,
-    val statusMessage: String? = null
+    val statusMessage: String? = null,
+    val promptLoginForExistingAccount: Boolean = false,
+    val existingAccountIdentifier: String? = null,
+    val isExistingAccountPhone: Boolean = false,
+    val usernameSuggestions: List<String> = emptyList()
 )
+
+fun generateUsernameSuggestions(
+    rawHandle: String,
+    takenHandles: Set<String>,
+    maxSuggestions: Int = 4
+): List<String> {
+    val normalizedTaken = takenHandles.map { it.trim().removePrefix("@").lowercase() }.toSet()
+    val base = rawHandle.trim().removePrefix("@").lowercase().replace(Regex("[^a-z0-9_]"), "")
+    if (base.length < 3) return emptyList()
+    val candidates = buildList {
+        add("${base}_flex")
+        add("${base}_official")
+        add("the_$base")
+        add("${base}24")
+        add("${base}_01")
+        add("${base}1")
+        add("${base}_app")
+        add("${base}99")
+        add("${base}_hq")
+        add("${base}_real")
+    }
+    return candidates
+        .map { it.take(24) }
+        .distinct()
+        .filter { it !in normalizedTaken && it != base }
+        .take(maxSuggestions)
+}
 
 enum class AuthSheetTab(val label: String) {
     SIGN_IN("Sign in"),

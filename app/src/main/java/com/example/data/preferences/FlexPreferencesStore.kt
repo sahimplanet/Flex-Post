@@ -9,6 +9,7 @@ import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.example.data.model.AppPreferences
 import com.example.data.model.AppearanceMode
+import com.example.data.model.LastAccountInfo
 import com.example.data.model.PrivacySettings
 import com.example.data.model.ReplyScope
 import com.example.data.model.VisibilityScope
@@ -30,12 +31,16 @@ class FlexPreferencesStore(private val context: Context) {
         val isPrivateProfile = booleanPreferencesKey("is_private_profile")
         val profileAvatarUri = stringPreferencesKey("profile_avatar_uri")
         val profileBannerUri = stringPreferencesKey("profile_banner_uri")
+        val lastAccountEmail = stringPreferencesKey("last_account_email")
+        val lastAccountName = stringPreferencesKey("last_account_name")
+        val lastAccountHandle = stringPreferencesKey("last_account_handle")
+        val lastAccountAvatar = stringPreferencesKey("last_account_avatar")
     }
 
     val preferencesFlow: Flow<AppPreferences> = context.flexDataStore.data.map { prefs ->
-        val modeName = prefs[Keys.appearanceMode] ?: AppearanceMode.SYSTEM.name
+        val modeName = prefs[Keys.appearanceMode] ?: AppearanceMode.LIGHT.name
         AppPreferences(
-            appearanceMode = runCatching { AppearanceMode.valueOf(modeName) }.getOrDefault(AppearanceMode.SYSTEM),
+            appearanceMode = runCatching { AppearanceMode.valueOf(modeName) }.getOrDefault(AppearanceMode.LIGHT),
             compactDensity = prefs[Keys.compactDensity] ?: false,
             autoPlayMedia = prefs[Keys.autoPlayMedia] ?: true,
             mailchimpOptedIn = prefs[Keys.mailchimpOptedIn] ?: false
@@ -56,6 +61,41 @@ class FlexPreferencesStore(private val context: Context) {
         val avatar = prefs[Keys.profileAvatarUri]?.takeIf { it.isNotBlank() }
         val banner = prefs[Keys.profileBannerUri]?.takeIf { it.isNotBlank() }
         avatar to banner
+    }
+
+    val lastAccountFlow: Flow<LastAccountInfo?> = context.flexDataStore.data.map { prefs ->
+        val email = prefs[Keys.lastAccountEmail]?.takeIf { it.isNotBlank() } ?: return@map null
+        LastAccountInfo(
+            email = email,
+            displayName = prefs[Keys.lastAccountName].orEmpty().ifBlank { email.substringBefore("@") },
+            handle = prefs[Keys.lastAccountHandle].orEmpty(),
+            avatarUrl = prefs[Keys.lastAccountAvatar]?.takeIf { it.isNotBlank() && it.startsWith("https://") }
+        )
+    }
+
+    suspend fun saveLastAccount(info: LastAccountInfo?) {
+        context.flexDataStore.edit { prefs ->
+            if (info == null || info.email.isBlank()) {
+                prefs.remove(Keys.lastAccountEmail)
+                prefs.remove(Keys.lastAccountName)
+                prefs.remove(Keys.lastAccountHandle)
+                prefs.remove(Keys.lastAccountAvatar)
+            } else {
+                prefs[Keys.lastAccountEmail] = info.email.trim()
+                prefs[Keys.lastAccountName] = info.displayName.trim()
+                prefs[Keys.lastAccountHandle] = info.handle.trim()
+                val safeAvatar = info.avatarUrl?.takeIf { it.startsWith("https://") }
+                if (safeAvatar != null) prefs[Keys.lastAccountAvatar] = safeAvatar
+                else prefs.remove(Keys.lastAccountAvatar)
+            }
+        }
+    }
+
+    suspend fun clearProfileMedia() {
+        context.flexDataStore.edit { prefs ->
+            prefs.remove(Keys.profileAvatarUri)
+            prefs.remove(Keys.profileBannerUri)
+        }
     }
 
     suspend fun setProfileAvatarUri(uri: String?) {

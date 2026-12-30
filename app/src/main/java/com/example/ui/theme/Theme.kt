@@ -30,7 +30,10 @@ data class FlexExtendedColors(
     val dangerCrimson: Color,
     val mutedText: Color,
     val elevatedCard: Color,
-    val isDark: Boolean
+    val isDark: Boolean,
+    val brandLime: Color = FlexLoginLime,
+    val brandPink: Color = FlexLoginPink,
+    val brandGlow: Color = FlexLoginCobaltGlow
 )
 
 val LocalFlexColors = staticCompositionLocalOf {
@@ -44,19 +47,26 @@ val LocalFlexColors = staticCompositionLocalOf {
         dangerCrimson = DangerCrimson,
         mutedText = SlateMuted,
         elevatedCard = PureWhiteSurface,
-        isDark = false
+        isDark = false,
+        brandLime = FlexLoginLime,
+        brandPink = FlexLoginPink,
+        brandGlow = FlexLoginCobaltGlow
     )
 }
 
 private val LightColorScheme = lightColorScheme(
     primary = CobaltPrimary,
-    onPrimary = Color.White,
+    onPrimary = FlexLoginHeroWhite,
     primaryContainer = CobaltContainerLight,
     onPrimaryContainer = CobaltPrimary,
     secondary = ObsidianInk,
-    onSecondary = Color.White,
+    onSecondary = FlexLoginHeroWhite,
     secondaryContainer = SoftSlateContainer,
     onSecondaryContainer = ObsidianInk,
+    tertiary = FlexLoginLime,
+    onTertiary = FlexLoginInk,
+    tertiaryContainer = FlexLoginLime,
+    onTertiaryContainer = FlexLoginInk,
     background = AlabasterBg,
     onBackground = ObsidianInk,
     surface = PureWhiteSurface,
@@ -71,13 +81,17 @@ private val LightColorScheme = lightColorScheme(
 
 private val DarkColorScheme = darkColorScheme(
     primary = CobaltBright,
-    onPrimary = ObsidianBg,
+    onPrimary = FlexLoginHeroWhite,
     primaryContainer = CobaltContainerDark,
-    onPrimaryContainer = CobaltBright,
-    secondary = SnowInk,
-    onSecondary = ObsidianBg,
+    onPrimaryContainer = SnowInk,
+    secondary = FlexLoginLime,
+    onSecondary = FlexLoginInk,
     secondaryContainer = ElevatedCarbon,
     onSecondaryContainer = SnowInk,
+    tertiary = FlexLoginLime,
+    onTertiary = FlexLoginInk,
+    tertiaryContainer = FlexLoginLime,
+    onTertiaryContainer = FlexLoginInk,
     background = ObsidianBg,
     onBackground = SnowInk,
     surface = CarbonSurface,
@@ -91,15 +105,15 @@ private val DarkColorScheme = darkColorScheme(
 )
 
 val FlexShapes = Shapes(
-    small = RoundedCornerShape(10.dp),
-    medium = RoundedCornerShape(16.dp),
-    large = RoundedCornerShape(22.dp),
-    extraLarge = RoundedCornerShape(28.dp)
+    small = RoundedCornerShape(12.dp),
+    medium = RoundedCornerShape(18.dp),
+    large = RoundedCornerShape(24.dp),
+    extraLarge = RoundedCornerShape(30.dp)
 )
 
 @Composable
 fun FlexTheme(
-    appearanceMode: AppearanceMode = AppearanceMode.SYSTEM,
+    appearanceMode: AppearanceMode = AppearanceMode.LIGHT,
     content: @Composable () -> Unit
 ) {
     val darkTheme = when (appearanceMode) {
@@ -120,7 +134,10 @@ fun FlexTheme(
             dangerCrimson = DangerCrimson,
             mutedText = SteelMuted,
             elevatedCard = CarbonSurface,
-            isDark = true
+            isDark = true,
+            brandLime = FlexLoginLime,
+            brandPink = FlexLoginPink,
+            brandGlow = FlexLoginCobaltGlow
         )
     } else {
         FlexExtendedColors(
@@ -133,7 +150,10 @@ fun FlexTheme(
             dangerCrimson = DangerCrimson,
             mutedText = SlateMuted,
             elevatedCard = PureWhiteSurface,
-            isDark = false
+            isDark = false,
+            brandLime = FlexLoginLime,
+            brandPink = FlexLoginPink,
+            brandGlow = FlexLoginCobaltGlow
         )
     }
 

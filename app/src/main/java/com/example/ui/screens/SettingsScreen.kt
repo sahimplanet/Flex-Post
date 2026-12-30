@@ -18,6 +18,8 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowForwardIos
 import androidx.compose.material.icons.automirrored.rounded.Logout
+import androidx.compose.material.icons.outlined.AccountBalanceWallet
+import androidx.compose.material.icons.outlined.CardGiftcard
 import androidx.compose.material.icons.outlined.Block
 import androidx.compose.material.icons.outlined.Campaign
 import androidx.compose.material.icons.outlined.ChatBubbleOutline
@@ -55,6 +57,7 @@ import androidx.compose.ui.unit.dp
 import com.example.R
 import com.example.data.model.AppearanceMode
 import com.example.data.model.AuthSheetTab
+import com.example.data.model.EffectsMoneyMath
 import com.example.data.model.FlexUiState
 import com.example.data.model.PrivacySettings
 import com.example.data.model.ReplyScope
@@ -78,6 +81,9 @@ fun SettingsScreen(
     onSetPrivateProfile: (Boolean) -> Unit,
     onOpenBlockList: () -> Unit,
     onOpenReports: () -> Unit,
+    onOpenEarn: () -> Unit = {},
+    onOpenWallet: () -> Unit = {},
+    walletBalanceCents: Long = 0L,
     onOpenAuth: (AuthSheetTab) -> Unit,
     onOpenPhoneLink: () -> Unit,
     onOpenEditProfile: () -> Unit,
@@ -193,8 +199,8 @@ fun SettingsScreen(
                     )
                     HairlineDivider(modifier = Modifier.padding(horizontal = 14.dp))
                     SettingsToggleRow(
-                        title = "Auto-play media previews",
-                        subtitle = "Preload photos and rich previews in your feed",
+                        title = "Preview videos on tabs",
+                        subtitle = "Auto-play posted videos in the For You tab",
                         checked = state.preferences.autoPlayMedia,
                         onCheckedChange = onSetAutoPlayMedia,
                         testTag = "toggle_autoplay_media"
@@ -292,6 +298,36 @@ fun SettingsScreen(
                         valueLabel = "${state.reports.size} submitted",
                         onClick = onOpenReports,
                         testTag = "setting_reports"
+                    )
+                }
+            }
+            Spacer(modifier = Modifier.height(18.dp))
+        }
+
+        // EARN & EFFECTS (Monetization & Wallet)
+        item(key = "section_earn") {
+            SettingsSectionLabel("Earn")
+            Surface(
+                shape = MaterialTheme.shapes.large,
+                color = MaterialTheme.colorScheme.surface,
+                border = BorderStroke(1.dp, FlexThemeTokens.colors.hairline),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column {
+                    SettingsNavRow(
+                        icon = Icons.Outlined.CardGiftcard,
+                        title = "Earn & Effects",
+                        valueLabel = "Monetization toggles, eligibility & limits",
+                        onClick = onOpenEarn,
+                        testTag = "setting_earn_effects"
+                    )
+                    HairlineDivider(modifier = Modifier.padding(horizontal = 14.dp))
+                    SettingsNavRow(
+                        icon = Icons.Outlined.AccountBalanceWallet,
+                        title = "Wallet",
+                        valueLabel = "${EffectsMoneyMath.formatUsdCents(walletBalanceCents)} available · Top up or withdraw",
+                        onClick = onOpenWallet,
+                        testTag = "setting_wallet"
                     )
                 }
             }

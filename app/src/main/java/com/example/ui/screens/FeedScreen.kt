@@ -23,7 +23,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Explore
 import androidx.compose.material.icons.rounded.Add
-import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
@@ -33,6 +32,8 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.derivedStateOf
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
@@ -120,6 +121,21 @@ fun FeedScreen(
             .sortedByDescending { it.createdAtMillis }
     }
 
+    val videoPostIds = remember(visiblePosts) {
+        visiblePosts.filter { !it.videoUriString.isNullOrBlank() }.map { it.id }.toSet()
+    }
+    val activeVideoPostId by remember(listState, videoPostIds, state.preferences.autoPlayMedia) {
+        derivedStateOf {
+            if (!state.preferences.autoPlayMedia || videoPostIds.isEmpty()) {
+                null
+            } else {
+                listState.layoutInfo.visibleItemsInfo
+                    .firstOrNull { (it.key as? String) in videoPostIds }
+                    ?.key as? String
+            }
+        }
+    }
+
     PullToRefreshBox(
         isRefreshing = state.isRefreshing,
         onRefresh = onRefresh,
@@ -139,7 +155,7 @@ fun FeedScreen(
                 ) {
                     Surface(
                         shape = CircleShape,
-                        color = MaterialTheme.colorScheme.surfaceVariant,
+                        color = MaterialTheme.colorScheme.tertiaryContainer,
                         modifier = Modifier
                             .size(48.dp)
                             .align(Alignment.CenterStart)
@@ -151,17 +167,18 @@ fun FeedScreen(
                             Icon(
                                 imageVector = Icons.Rounded.Add,
                                 contentDescription = stringResource(R.string.cd_compose_thread),
-                                tint = MaterialTheme.colorScheme.onBackground
+                                tint = MaterialTheme.colorScheme.onTertiaryContainer
                             )
                         }
                     }
 
                     Text(
                         text = stringResource(R.string.app_name),
-                        fontFamily = SpaceGroteskFamily,
-                        fontWeight = FontWeight.Medium,
-                        fontSize = 22.sp,
-                        color = MaterialTheme.colorScheme.onBackground,
+                        fontFamily = com.example.ui.theme.AnybodyFontFamily,
+                        fontWeight = FontWeight.Black,
+                        fontSize = 24.sp,
+                        letterSpacing = (-0.6).sp,
+                        color = MaterialTheme.colorScheme.primary,
                         modifier = Modifier
                             .align(Alignment.Center)
                             .clip(RoundedCornerShape(10.dp))
@@ -210,14 +227,6 @@ fun FeedScreen(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(4.dp)
                             ) {
-                                if (tab.isSparkle || tab.isAiGenerated) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.AutoAwesome,
-                                        contentDescription = null,
-                                        tint = MaterialTheme.colorScheme.primary,
-                                        modifier = Modifier.size(16.dp)
-                                    )
-                                }
                                 Text(
                                     text = tab.label,
                                     style = MaterialTheme.typography.titleMedium.copy(
@@ -247,7 +256,7 @@ fun FeedScreen(
                         ) {
                             Icon(
                                 imageVector = Icons.Rounded.Add,
-                                contentDescription = "Create custom AI topic tab",
+                                contentDescription = "Create custom topic tab",
                                 tint = MaterialTheme.colorScheme.primary,
                                 modifier = Modifier.size(22.dp)
                             )
@@ -255,27 +264,6 @@ fun FeedScreen(
                     }
                 }
                 HairlineDivider()
-            }
-
-            // Full-width soft cyan banner matching screenshot when signed out
-            if (!state.isSignedIn) {
-                item(key = "public_timeline_banner") {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .background(MaterialTheme.colorScheme.primaryContainer)
-                            .clickable(onClick = onOpenAuth)
-                            .padding(horizontal = 16.dp, vertical = 12.dp)
-                            .testTag("public_timeline_signin_banner"),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Text(
-                            text = "Viewing public timeline · Tap here to sign in",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onPrimaryContainer
-                        )
-                    }
-                }
             }
 
             if (visiblePosts.isEmpty()) {
@@ -338,7 +326,8 @@ fun FeedScreen(
                         onBlockUserClick = { onBlock(post) },
                         onReportClick = { onReport(post) },
                         onDeleteClick = { onDelete(post) },
-                        onPollVote = { idx -> onPollVote(post.id, idx) }
+                        onPollVote = { idx -> onPollVote(post.id, idx) },
+                        autoPlayVideo = state.preferences.autoPlayMedia && post.id == activeVideoPostId
                     )
 
                     val inlineContinuation = state.posts.firstOrNull {

@@ -3,6 +3,7 @@ package com.example.data.remote
 import com.example.data.model.FlexPost
 import com.example.data.model.PrivacySettings
 import com.example.data.model.ReplyScope
+import com.example.data.model.SocialPlatform
 import com.example.data.model.UserProfile
 import com.example.data.model.VisibilityScope
 import kotlinx.coroutines.Dispatchers
@@ -11,6 +12,7 @@ import okhttp3.Cache
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.RequestBody.Companion.asRequestBody
 import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONArray
 import org.json.JSONObject
@@ -49,9 +51,9 @@ data class SendOtpOutcome(
 class FlexRemoteClient(httpCacheDir: File? = null) {
     private val jsonMedia = "application/json; charset=utf-8".toMediaType()
     private val client: OkHttpClient = OkHttpClient.Builder()
-        .connectTimeout(15, TimeUnit.SECONDS)
-        .readTimeout(25, TimeUnit.SECONDS)
-        .writeTimeout(30, TimeUnit.SECONDS)
+        .connectTimeout(20, TimeUnit.SECONDS)
+        .readTimeout(60, TimeUnit.SECONDS)
+        .writeTimeout(120, TimeUnit.SECONDS)
         .apply {
             if (httpCacheDir != null) {
                 runCatching {
@@ -391,25 +393,27 @@ class FlexRemoteClient(httpCacheDir: File? = null) {
         }
 
     // -------------------------------------------------------------------------
-    // Storage Uploads (Avatars & Profile Banners)
+    // Storage Uploads (Single Supabase bucket: "Media")
     // -------------------------------------------------------------------------
 
-    suspend fun uploadProfileImage(
-        bucket: String,
+    suspend fun uploadMediaToBucket(
+        folder: String,
         fileBytes: ByteArray,
-        contentType: String = "image/jpeg"
+        contentType: String = "image/jpeg",
+        fileName: String? = null
     ): Result<String> = withContext(Dispatchers.IO) {
         runCatching {
-            val active = session ?: throw IllegalStateException("Please sign in to upload photos.")
-            require(ServiceConfig.isSupabaseConfigured) { "Photo upload is temporarily unavailable." }
-            val ext = when {
-                contentType.contains("png") -> "png"
-                contentType.contains("webp") -> "webp"
-                else -> "jpg"
-            }
-            val objectPath = "${active.userId}/${bucket}_latest.$ext"
+            val active = session ?: throw IllegalStateException("Please sign in to upload media.")
+            require(ServiceConfig.isSupabaseConfigured) { "Media upload is temporarily unavailable." }
+            require(fileBytes.isNotEmpty()) { "Selected file is empty." }
+            val ext = extensionForContentType(contentType)
+            val isVideo = contentType.startsWith("video/", ignoreCase = true)
+            val safeFolder = folder.trim('/').lowercase().ifBlank { if (isVideo) "videos" else "posts" }
+            val resolvedName = fileName?.takeIf { it.isNotBlank() }
+                ?: "${System.currentTimeMillis()}_${java.util.UUID.randomUUID().toString().take(8)}.$ext"
+            val objectPath = "$safeFolder/${active.userId}/$resolvedName"
             val req = Request.Builder()
-                .url("${ServiceConfig.supabaseUrl}/storage/v1/object/$bucket/$objectPath")
+                .url("${ServiceConfig.supabaseUrl}/storage/v1/object/$MEDIA_BUCKET/$objectPath")
                 .addHeader("apikey", ServiceConfig.supabaseAnonKey)
                 .addHeader("Authorization", "Bearer ${active.accessToken}")
                 .addHeader("Content-Type", contentType)
@@ -419,11 +423,79 @@ class FlexRemoteClient(httpCacheDir: File? = null) {
             client.newCall(req).execute().use { res ->
                 if (!res.isSuccessful) {
                     val body = res.body?.string().orEmpty()
-                    throw IllegalStateException(parseErrorMessage(body, "Could not upload photo."))
+                    throw IllegalStateException(
+                        parseErrorMessage(body, if (isVideo) "Could not upload video." else "Could not upload photo.")
+                    )
                 }
-                "${ServiceConfig.supabaseUrl}/storage/v1/object/public/$bucket/$objectPath?v=${System.currentTimeMillis()}"
+                "${ServiceConfig.supabaseUrl}/storage/v1/object/public/$MEDIA_BUCKET/$objectPath"
             }
         }
+    }
+
+    suspend fun uploadMediaFileToBucket(
+        folder: String,
+        file: File,
+        contentType: String = "video/mp4",
+        fileName: String? = null
+    ): Result<String> = withContext(Dispatchers.IO) {
+        runCatching {
+            val active = session ?: throw IllegalStateException("Please sign in to upload media.")
+            require(ServiceConfig.isSupabaseConfigured) { "Media upload is temporarily unavailable." }
+            require(file.exists() && file.length() > 0L) { "Selected video file is empty." }
+            val ext = extensionForContentType(contentType)
+            val isVideo = contentType.startsWith("video/", ignoreCase = true)
+            val safeFolder = folder.trim('/').lowercase().ifBlank { if (isVideo) "videos" else "posts" }
+            val resolvedName = fileName?.takeIf { it.isNotBlank() }
+                ?: "${System.currentTimeMillis()}_${java.util.UUID.randomUUID().toString().take(8)}.$ext"
+            val objectPath = "$safeFolder/${active.userId}/$resolvedName"
+            val req = Request.Builder()
+                .url("${ServiceConfig.supabaseUrl}/storage/v1/object/$MEDIA_BUCKET/$objectPath")
+                .addHeader("apikey", ServiceConfig.supabaseAnonKey)
+                .addHeader("Authorization", "Bearer ${active.accessToken}")
+                .addHeader("Content-Type", contentType)
+                .addHeader("x-upsert", "true")
+                .post(file.asRequestBody(contentType.toMediaType()))
+                .build()
+            client.newCall(req).execute().use { res ->
+                if (!res.isSuccessful) {
+                    val body = res.body?.string().orEmpty()
+                    throw IllegalStateException(
+                        parseErrorMessage(body, if (isVideo) "Could not upload video." else "Could not upload photo.")
+                    )
+                }
+                "${ServiceConfig.supabaseUrl}/storage/v1/object/public/$MEDIA_BUCKET/$objectPath"
+            }
+        }
+    }
+
+    private fun extensionForContentType(contentType: String): String = when {
+        contentType.contains("quicktime", ignoreCase = true) -> "mov"
+        contentType.contains("webm", ignoreCase = true) -> "webm"
+        contentType.contains("3gpp", ignoreCase = true) -> "3gp"
+        contentType.contains("matroska", ignoreCase = true) -> "mkv"
+        contentType.contains("mp4", ignoreCase = true) -> "mp4"
+        contentType.contains("m4v", ignoreCase = true) -> "m4v"
+        contentType.contains("png", ignoreCase = true) -> "png"
+        contentType.contains("webp", ignoreCase = true) -> "webp"
+        else -> "jpg"
+    }
+
+    suspend fun uploadProfileImage(
+        folder: String,
+        fileBytes: ByteArray,
+        contentType: String = "image/jpeg"
+    ): Result<String> {
+        val ext = when {
+            contentType.contains("png", ignoreCase = true) -> "png"
+            contentType.contains("webp", ignoreCase = true) -> "webp"
+            else -> "jpg"
+        }
+        return uploadMediaToBucket(
+            folder = folder,
+            fileBytes = fileBytes,
+            contentType = contentType,
+            fileName = "latest.$ext"
+        ).map { url -> "$url?v=${System.currentTimeMillis()}" }
     }
 
     // -------------------------------------------------------------------------
@@ -433,7 +505,9 @@ class FlexRemoteClient(httpCacheDir: File? = null) {
     suspend fun upsertProfile(profile: UserProfile): Result<Unit> = withContext(Dispatchers.IO) {
         runCatching {
             val active = session ?: return@runCatching
-            if (!ServiceConfig.isSupabaseConfigured) return@runCatching
+            if (active.userId.isBlank() || !ServiceConfig.isSupabaseConfigured) return@runCatching
+            val safeAvatar = sanitizeRemoteMediaUrl(profile.avatarUriString)
+            val safeBanner = sanitizeRemoteMediaUrl(profile.bannerUriString)
             val payload = JSONObject()
                 .put("id", active.userId)
                 .put("handle", profile.handle)
@@ -449,81 +523,286 @@ class FlexRemoteClient(httpCacheDir: File? = null) {
                 .put("likes_visibility", profile.privacy.likesVisibility.toDbValue())
                 .put("reply_visibility", profile.privacy.replyVisibility.toDbValue())
                 .apply {
-                    val avatar = profile.avatarUriString
-                    if (avatar == null || avatar.startsWith("https://")) {
-                        put("avatar_url", avatar ?: JSONObject.NULL)
+                    if (profile.avatarUriString == null) {
+                        put("avatar_url", JSONObject.NULL)
+                    } else if (safeAvatar != null) {
+                        put("avatar_url", safeAvatar)
                     }
-                    val banner = profile.bannerUriString
-                    if (banner == null || banner.startsWith("https://")) {
-                        put("banner_url", banner ?: JSONObject.NULL)
+                    if (profile.bannerUriString == null) {
+                        put("banner_url", JSONObject.NULL)
+                    } else if (safeBanner != null) {
+                        put("banner_url", safeBanner)
+                    }
+                    if (profile.socialLinks.isNotEmpty()) {
+                        put("social_links", socialLinksToJson(profile.socialLinks))
                     }
                 }
-            val req = Request.Builder()
+            fun executeUpsert(body: JSONObject) = Request.Builder()
                 .url("${ServiceConfig.supabaseUrl}/rest/v1/profiles?on_conflict=id")
                 .applySupabaseHeaders(active.accessToken)
                 .addHeader("Prefer", "resolution=merge-duplicates,return=minimal")
-                .post(payload.toString().toRequestBody(jsonMedia))
+                .post(body.toString().toRequestBody(jsonMedia))
                 .build()
-            client.newCall(req).execute().use { res ->
+                .let { req -> client.newCall(req).execute() }
+
+            executeUpsert(payload).use { res ->
                 if (!res.isSuccessful && res.code != 409) {
                     val body = res.body?.string().orEmpty()
-                    throw IllegalStateException(parseErrorMessage(body, "Could not save your profile changes."))
+                    if (payload.has("social_links") && body.contains("social_links", ignoreCase = true)) {
+                        payload.remove("social_links")
+                        executeUpsert(payload).use { retryRes ->
+                            if (!retryRes.isSuccessful && retryRes.code != 409) {
+                                val retryBody = retryRes.body?.string().orEmpty()
+                                throw IllegalStateException(parseErrorMessage(retryBody, "Could not save your profile changes."))
+                            }
+                        }
+                    } else {
+                        throw IllegalStateException(parseErrorMessage(body, "Could not save your profile changes."))
+                    }
                 }
+            }
+        }
+    }
+
+    suspend fun saveSocialLinks(socialLinks: Map<SocialPlatform, String>): Result<Unit> =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                val active = session ?: return@runCatching
+                if (active.userId.isBlank() || !ServiceConfig.isSupabaseConfigured) return@runCatching
+                val linksJson = socialLinksToJson(socialLinks)
+
+                // 1. Always persist to Supabase Auth user_metadata so links survive logout/login
+                //    even before the optional profiles.social_links SQL migration is applied.
+                val authPayload = JSONObject().put("data", JSONObject().put("social_links", linksJson))
+                val authReq = Request.Builder()
+                    .url("${ServiceConfig.supabaseUrl}/auth/v1/user")
+                    .applySupabaseHeaders(active.accessToken)
+                    .put(authPayload.toString().toRequestBody(jsonMedia))
+                    .build()
+                client.newCall(authReq).execute().use { res ->
+                    if (!res.isSuccessful) {
+                        val body = res.body?.string().orEmpty()
+                        throw IllegalStateException(parseErrorMessage(body, "Could not save your social links."))
+                    }
+                }
+
+                // 2. Also mirror into public.profiles.social_links when that column exists.
+                val profilePayload = JSONObject().put("social_links", linksJson)
+                val profileReq = Request.Builder()
+                    .url("${ServiceConfig.supabaseUrl}/rest/v1/profiles?id=eq.${active.userId}")
+                    .applySupabaseHeaders(active.accessToken)
+                    .addHeader("Prefer", "return=minimal")
+                    .patch(profilePayload.toString().toRequestBody(jsonMedia))
+                    .build()
+                client.newCall(profileReq).execute().use { res ->
+                    if (!res.isSuccessful && res.code != 400 && res.code != 404) {
+                        val body = res.body?.string().orEmpty()
+                        if (!body.contains("social_links", ignoreCase = true)) {
+                            throw IllegalStateException(parseErrorMessage(body, "Could not sync your social links."))
+                        }
+                    }
+                }
+            }
+        }
+
+    private fun fetchAuthUserSocialLinks(accessToken: String): Map<SocialPlatform, String>? {
+        return runCatching {
+            val req = Request.Builder()
+                .url("${ServiceConfig.supabaseUrl}/auth/v1/user")
+                .applySupabaseHeaders(accessToken)
+                .get()
+                .build()
+            client.newCall(req).execute().use { res ->
+                if (!res.isSuccessful) return@runCatching null
+                val root = JSONObject(res.body?.string().orEmpty().ifBlank { "{}" })
+                val meta = root.optJSONObject("user_metadata") ?: return@runCatching null
+                if (!meta.has("social_links")) return@runCatching null
+                parseSocialLinksJson(meta.optJSONObject("social_links"))
+            }
+        }.getOrNull()
+    }
+
+    suspend fun fetchOwnProfile(): Result<UserProfile?> = withContext(Dispatchers.IO) {
+        runCatching {
+            val active = session ?: return@runCatching null
+            if (active.userId.isBlank() || !ServiceConfig.isSupabaseConfigured) return@runCatching null
+            val baseColumns = "id,handle,display_name,bio,avatar_url,banner_url,website,is_verified,phone_verified,phone_e164,is_private,following_visibility,followers_visibility,likes_visibility,reply_visibility"
+
+            fun executeSelect(columns: String) = Request.Builder()
+                .url("${ServiceConfig.supabaseUrl}/rest/v1/profiles?select=$columns&id=eq.${active.userId}&limit=1")
+                .applySupabaseHeaders(active.accessToken)
+                .get()
+                .build()
+                .let { req -> client.newCall(req).execute() }
+
+            val profileJson = executeSelect("$baseColumns,social_links").use { res ->
+                if (res.isSuccessful) {
+                    val arr = JSONArray(res.body?.string().orEmpty().ifBlank { "[]" })
+                    arr.optJSONObject(0)
+                } else {
+                    val errBody = res.body?.string().orEmpty()
+                    if (res.code == 400 || res.code == 404 || errBody.contains("social_links", ignoreCase = true)) {
+                        executeSelect(baseColumns).use { retryRes ->
+                            if (!retryRes.isSuccessful) return@runCatching null
+                            val arr = JSONArray(retryRes.body?.string().orEmpty().ifBlank { "[]" })
+                            arr.optJSONObject(0)
+                        }
+                    } else {
+                        null
+                    }
+                }
+            } ?: return@runCatching null
+
+            val id = profileJson.optString("id")
+            if (id != active.userId) return@runCatching null
+            val parsed = parseProfileJson(profileJson)
+            val metaLinks = if (parsed.socialLinks.isEmpty()) {
+                fetchAuthUserSocialLinks(active.accessToken)
+            } else null
+            if (metaLinks != null) {
+                parsed.copy(socialLinks = metaLinks)
+            } else {
+                parsed
             }
         }
     }
 
     suspend fun fetchProfiles(): Result<List<UserProfile>> = withContext(Dispatchers.IO) {
         runCatching {
-            if (!ServiceConfig.isSupabaseConfigured) return@runCatching emptyList()
-            val token = session?.accessToken ?: ServiceConfig.supabaseAnonKey
-            val req = Request.Builder()
-                .url(
-                    "${ServiceConfig.supabaseUrl}/rest/v1/profiles" +
-                        "?select=id,handle,display_name,bio,avatar_url,banner_url,website,is_verified,phone_verified,phone_e164,is_private,following_visibility,followers_visibility,likes_visibility,reply_visibility" +
-                        "&limit=200"
-                )
-                .applySupabaseHeaders(token)
-                .get()
-                .build()
-            client.newCall(req).execute().use { res ->
-                if (!res.isSuccessful) return@runCatching emptyList()
-                val arr = JSONArray(res.body?.string().orEmpty().ifBlank { "[]" })
-                buildList {
+            val active = session ?: return@runCatching emptyList()
+            if (active.userId.isBlank() || !ServiceConfig.isSupabaseConfigured) return@runCatching emptyList()
+            // Strictly scope profile queries to the currently authenticated user ID
+            val own = fetchOwnProfile().getOrNull()
+            if (own != null) listOf(own) else emptyList()
+        }
+    }
+
+    suspend fun isHandleTaken(handle: String, excludeUserId: String? = null): Boolean =
+        withContext(Dispatchers.IO) {
+            val clean = handle.trim().removePrefix("@").lowercase()
+            if (clean.length < 3 || !ServiceConfig.isSupabaseConfigured) return@withContext false
+            runCatching {
+                val token = session?.accessToken ?: ServiceConfig.supabaseAnonKey
+                val encoded = java.net.URLEncoder.encode(clean, "UTF-8")
+                val req = Request.Builder()
+                    .url("${ServiceConfig.supabaseUrl}/rest/v1/profiles?select=id,handle&handle=ilike.$encoded&limit=5")
+                    .applySupabaseHeaders(token)
+                    .get()
+                    .build()
+                client.newCall(req).execute().use { res ->
+                    if (!res.isSuccessful) return@runCatching false
+                    val arr = JSONArray(res.body?.string().orEmpty().ifBlank { "[]" })
                     for (i in 0 until arr.length()) {
-                        val o = arr.optJSONObject(i) ?: continue
-                        val id = o.optString("id")
-                        if (id.isBlank()) continue
-                        val displayName = o.optString("display_name").ifBlank { "Flex Member" }
-                        val initials = displayName.split(" ")
-                            .mapNotNull { it.firstOrNull()?.uppercaseChar() }
-                            .take(2)
-                            .joinToString("")
-                            .ifBlank { "FX" }
-                        add(
-                            UserProfile(
-                                id = id,
-                                handle = o.optString("handle", "flex"),
-                                displayName = displayName,
-                                bio = o.optString("bio", ""),
-                                avatarUriString = o.optNullableString("avatar_url"),
-                                bannerUriString = o.optNullableString("banner_url"),
-                                avatarInitials = initials,
-                                avatarColorIndex = (id.hashCode() and 0x7fffffff) % 6,
-                                isVerified = o.optBoolean("is_verified", false),
-                                phoneVerified = o.optBoolean("phone_verified", false),
-                                phoneE164 = o.optNullableString("phone_e164"),
-                                website = o.optNullableString("website"),
-                                privacy = PrivacySettings(
-                                    followingVisibility = visibilityFromDb(o.optString("following_visibility")),
-                                    followersVisibility = visibilityFromDb(o.optString("followers_visibility")),
-                                    likesVisibility = visibilityFromDb(o.optString("likes_visibility")),
-                                    replyVisibility = replyScopeFromDb(o.optString("reply_visibility")),
-                                    isPrivateProfile = o.optBoolean("is_private", false)
-                                )
-                            )
-                        )
+                        val row = arr.optJSONObject(i) ?: continue
+                        val rowId = row.optString("id")
+                        if (excludeUserId == null || rowId != excludeUserId) {
+                            return@runCatching true
+                        }
                     }
+                    false
+                }
+            }.getOrDefault(false)
+        }
+
+    suspend fun findExistingHandles(candidates: List<String>, excludeUserId: String? = null): Set<String> =
+        withContext(Dispatchers.IO) {
+            val cleaned = candidates
+                .map { it.trim().removePrefix("@").lowercase() }
+                .filter { it.matches(Regex("^[a-z0-9_]{3,30}$")) }
+                .distinct()
+            if (cleaned.isEmpty() || !ServiceConfig.isSupabaseConfigured) return@withContext emptySet()
+            runCatching {
+                val token = session?.accessToken ?: ServiceConfig.supabaseAnonKey
+                val inClause = cleaned.joinToString(",")
+                val req = Request.Builder()
+                    .url("${ServiceConfig.supabaseUrl}/rest/v1/profiles?select=id,handle&handle=in.($inClause)&limit=50")
+                    .applySupabaseHeaders(token)
+                    .get()
+                    .build()
+                client.newCall(req).execute().use { res ->
+                    if (!res.isSuccessful) return@runCatching emptySet()
+                    val arr = JSONArray(res.body?.string().orEmpty().ifBlank { "[]" })
+                    buildSet {
+                        for (i in 0 until arr.length()) {
+                            val row = arr.optJSONObject(i) ?: continue
+                            val rowId = row.optString("id")
+                            val h = row.optString("handle").lowercase()
+                            if (h.isNotBlank() && (excludeUserId == null || rowId != excludeUserId)) {
+                                add(h)
+                            }
+                        }
+                    }
+                }
+            }.getOrDefault(emptySet())
+        }
+
+    suspend fun isPhoneRegistered(phoneE164: String): Boolean =
+        withContext(Dispatchers.IO) {
+            val clean = phoneE164.trim()
+            if (clean.isBlank() || !ServiceConfig.isSupabaseConfigured) return@withContext false
+            runCatching {
+                val token = session?.accessToken ?: ServiceConfig.supabaseAnonKey
+                val encoded = java.net.URLEncoder.encode(clean, "UTF-8")
+                val req = Request.Builder()
+                    .url("${ServiceConfig.supabaseUrl}/rest/v1/profiles?select=id&phone_e164=eq.$encoded&limit=1")
+                    .applySupabaseHeaders(token)
+                    .get()
+                    .build()
+                client.newCall(req).execute().use { res ->
+                    if (!res.isSuccessful) return@runCatching false
+                    val arr = JSONArray(res.body?.string().orEmpty().ifBlank { "[]" })
+                    arr.length() > 0
+                }
+            }.getOrDefault(false)
+        }
+
+    private fun parseProfileJson(o: JSONObject): UserProfile {
+        val id = o.optString("id")
+        val displayName = o.optString("display_name").ifBlank { "Flex Member" }
+        val initials = displayName.split(" ")
+            .mapNotNull { it.firstOrNull()?.uppercaseChar() }
+            .take(2)
+            .joinToString("")
+            .ifBlank { "FX" }
+        return UserProfile(
+            id = id,
+            handle = o.optString("handle", "flex"),
+            displayName = displayName,
+            bio = o.optString("bio", ""),
+            avatarUriString = sanitizeRemoteMediaUrl(o.optNullableString("avatar_url")),
+            bannerUriString = sanitizeRemoteMediaUrl(o.optNullableString("banner_url")),
+            avatarInitials = initials,
+            avatarColorIndex = (id.hashCode() and 0x7fffffff) % 6,
+            isVerified = o.optBoolean("is_verified", false),
+            phoneVerified = o.optBoolean("phone_verified", false),
+            phoneE164 = o.optNullableString("phone_e164"),
+            website = o.optNullableString("website"),
+            socialLinks = parseSocialLinksJson(o.optJSONObject("social_links")),
+            privacy = PrivacySettings(
+                followingVisibility = visibilityFromDb(o.optString("following_visibility")),
+                followersVisibility = visibilityFromDb(o.optString("followers_visibility")),
+                likesVisibility = visibilityFromDb(o.optString("likes_visibility")),
+                replyVisibility = replyScopeFromDb(o.optString("reply_visibility")),
+                isPrivateProfile = o.optBoolean("is_private", false)
+            )
+        )
+    }
+
+    private fun socialLinksToJson(links: Map<SocialPlatform, String>): JSONObject =
+        JSONObject().apply {
+            links.forEach { (platform, url) ->
+                val clean = url.trim()
+                if (clean.isNotBlank()) put(platform.name, clean)
+            }
+        }
+
+    private fun parseSocialLinksJson(obj: JSONObject?): Map<SocialPlatform, String> {
+        if (obj == null) return emptyMap()
+        return buildMap {
+            SocialPlatform.entries.forEach { platform ->
+                val value = obj.optString(platform.name)
+                if (value.isNotBlank() && value != "null") {
+                    put(platform, value)
                 }
             }
         }
@@ -554,6 +833,8 @@ class FlexRemoteClient(httpCacheDir: File? = null) {
                             if (id.isBlank() || authorId.isBlank()) continue
                             val author = profilesById[authorId]
                             val createdMillis = parseIsoMillis(o.optString("created_at"))
+                            val rawMediaUrl = sanitizeRemoteMediaUrl(o.optNullableString("media_url"))
+                            val isVideo = isVideoUrl(rawMediaUrl)
                             add(
                                 FlexPost(
                                     id = id,
@@ -570,7 +851,9 @@ class FlexRemoteClient(httpCacheDir: File? = null) {
                                     timestampLabel = formatRelativeTime(createdMillis),
                                     createdAtMillis = createdMillis,
                                     topic = o.optNullableString("topic"),
-                                    mediaUriString = o.optNullableString("media_url"),
+                                    mediaUriString = if (isVideo) null else rawMediaUrl,
+                                    videoUriString = if (isVideo) rawMediaUrl else null,
+                                    videoDurationSeconds = if (isVideo) 30 else 0,
                                     baseLikesCount = o.optInt("likes_count", 0).coerceAtLeast(0),
                                     baseRepostsCount = o.optInt("reposts_count", 0).coerceAtLeast(0),
                                     baseRepliesCount = o.optInt("replies_count", 0).coerceAtLeast(0),
@@ -636,13 +919,14 @@ class FlexRemoteClient(httpCacheDir: File? = null) {
         runCatching {
             val active = session ?: return@runCatching null
             if (!ServiceConfig.isSupabaseConfigured) return@runCatching null
+            val safeMediaUrl = sanitizeRemoteMediaUrl(mediaUrl)
             val json = JSONObject()
                 .put("author_id", active.userId)
                 .put("content", content)
                 .apply {
                     if (!topic.isNullOrBlank()) put("topic", topic)
                     if (!parentPostId.isNullOrBlank()) put("parent_post_id", parentPostId)
-                    if (!mediaUrl.isNullOrBlank()) put("media_url", mediaUrl)
+                    if (!safeMediaUrl.isNullOrBlank()) put("media_url", safeMediaUrl)
                 }
             val req = Request.Builder()
                 .url("${ServiceConfig.supabaseUrl}/rest/v1/posts")
@@ -655,6 +939,36 @@ class FlexRemoteClient(httpCacheDir: File? = null) {
                     val body = res.body?.string().orEmpty()
                     throw IllegalStateException(parseErrorMessage(body, "Could not publish your post."))
                 }
+                val body = res.body?.string().orEmpty()
+                runCatching { JSONArray(body).optJSONObject(0)?.optString("id")?.takeIf { it.isNotBlank() } }.getOrNull()
+            }
+        }
+    }
+
+    suspend fun insertStory(
+        caption: String,
+        mediaUrl: String?,
+        backgroundColorIndex: Int
+    ): Result<String?> = withContext(Dispatchers.IO) {
+        runCatching {
+            val active = session ?: return@runCatching null
+            if (active.userId.isBlank() || !ServiceConfig.isSupabaseConfigured) return@runCatching null
+            val safeMediaUrl = sanitizeRemoteMediaUrl(mediaUrl)
+            val json = JSONObject()
+                .put("author_id", active.userId)
+                .put("caption", caption)
+                .put("background_color_index", backgroundColorIndex)
+                .apply {
+                    if (!safeMediaUrl.isNullOrBlank()) put("media_url", safeMediaUrl)
+                }
+            val req = Request.Builder()
+                .url("${ServiceConfig.supabaseUrl}/rest/v1/stories")
+                .applySupabaseHeaders(active.accessToken)
+                .addHeader("Prefer", "return=representation")
+                .post(json.toString().toRequestBody(jsonMedia))
+                .build()
+            client.newCall(req).execute().use { res ->
+                if (!res.isSuccessful) return@runCatching null
                 val body = res.body?.string().orEmpty()
                 runCatching { JSONArray(body).optJSONObject(0)?.optString("id")?.takeIf { it.isNotBlank() } }.getOrNull()
             }
@@ -815,9 +1129,8 @@ class FlexRemoteClient(httpCacheDir: File? = null) {
     ): Result<Unit> = withContext(Dispatchers.IO) {
         runCatching {
             val active = session ?: return@runCatching
-            if (!ServiceConfig.isSupabaseConfigured) return@runCatching
+            if (active.userId.isBlank() || !ServiceConfig.isSupabaseConfigured) return@runCatching
             val payload = JSONObject()
-                .put("id", active.userId)
                 .put("handle", handle)
                 .put("display_name", displayName)
                 .put("bio", bio)
@@ -826,10 +1139,10 @@ class FlexRemoteClient(httpCacheDir: File? = null) {
                 .put("phone_verified", phoneVerified)
                 .put("is_verified", isVerified)
             val req = Request.Builder()
-                .url("${ServiceConfig.supabaseUrl}/rest/v1/profiles?on_conflict=id")
+                .url("${ServiceConfig.supabaseUrl}/rest/v1/profiles?id=eq.${active.userId}")
                 .applySupabaseHeaders(active.accessToken)
-                .addHeader("Prefer", "resolution=merge-duplicates,return=minimal")
-                .post(payload.toString().toRequestBody(jsonMedia))
+                .addHeader("Prefer", "return=minimal")
+                .patch(payload.toString().toRequestBody(jsonMedia))
                 .build()
             client.newCall(req).execute().use { res ->
                 if (!res.isSuccessful && res.code != 409) {
@@ -980,6 +1293,27 @@ class FlexRemoteClient(httpCacheDir: File? = null) {
 
     companion object {
         const val OAUTH_REDIRECT_URI = "com.aistudio.flexsocial.qxvktr://login-callback"
+        const val MEDIA_BUCKET = "Media"
+
+        fun sanitizeRemoteMediaUrl(raw: String?): String? {
+            val clean = raw?.trim().orEmpty()
+            if (clean.isBlank()) return null
+            if (clean.startsWith("data:", ignoreCase = true)) return null
+            if (!clean.startsWith("https://", ignoreCase = true)) return null
+            return clean
+        }
+
+        fun isVideoUrl(raw: String?): Boolean {
+            val clean = raw?.substringBefore("?")?.lowercase().orEmpty()
+            if (clean.isBlank()) return false
+            return "/media/videos/" in clean ||
+                clean.endsWith(".mp4") ||
+                clean.endsWith(".mov") ||
+                clean.endsWith(".webm") ||
+                clean.endsWith(".3gp") ||
+                clean.endsWith(".m4v") ||
+                clean.endsWith(".mkv")
+        }
 
         private val blockedBackendTerms = listOf(
             "supabase", "gotrue", "postgrest", "twilio", "mailchimp", "edge function",

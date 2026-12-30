@@ -21,8 +21,10 @@ object ServiceConfig {
     val isSupabaseConfigured: Boolean
         get() = supabaseUrl.startsWith("https://") &&
             !supabaseUrl.contains("YOUR_SUPABASE_URL") &&
+            !supabaseUrl.contains("PASTE_URL") &&
             supabaseAnonKey.isNotBlank() &&
-            !supabaseAnonKey.contains("YOUR_SUPABASE_ANON_KEY")
+            !supabaseAnonKey.contains("YOUR_SUPABASE_ANON_KEY") &&
+            !supabaseAnonKey.contains("PASTE_KEY")
 
     val isGoogleSignInConfigured: Boolean
         get() = googleWebClientId.isNotBlank() &&

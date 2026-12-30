@@ -55,5 +55,7 @@
     <string name="cd_edit_avatar">Change profile picture</string>
     <string name="cd_edit_banner">Change profile background</string>
     <string name="cd_profile_banner">Profile background image</string>
-    <string name="app_version_label">v. 06.72</string>
+    <string name="cd_email_verification_icon">Email verification</string>
+    <string name="cd_password_reset_icon">Password reset</string>
+    <string name="app_version_label">v. 18.24</string>
 </resources>
